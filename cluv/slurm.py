@@ -13,7 +13,18 @@ from datetime import datetime, timedelta, timezone
 
 from cluv.remote import Remote, run
 
-FAILED_JOB_STATES = ["FAILED", "CANCELLED", "TIMEOUT", "NODE_FAIL", "OUT_OF_MEMORY", "PREEMPTED"]
+FAILED_JOB_STATES = [
+    "BOOT_FAIL",
+    "CANCELLED",
+    "DEADLINE",
+    "FAILED",
+    "NODE_FAIL",
+    "OUT_OF_MEMORY",
+    "PREEMPTED",
+    "TIMEOUT",
+]
+# States in which a job is done for good (it won't run, or run again).
+TERMINAL_JOB_STATES = [*FAILED_JOB_STATES, "COMPLETED"]
 
 
 @dataclass
@@ -130,9 +141,7 @@ async def run_sacct(
     additional_args: str = "",
 ) -> str:
     """Run sacct on the given job id, or comma-separated job ids, and return the output."""
-    sacct_command = (
-        f"sacct -j {jobs} --format={format} --parsable2 --noheader --allocations {additional_args}"
-    )
+    sacct_command = f"bash --login -c 'sacct -j {jobs} --format={format} --parsable2 --noheader --allocations {additional_args}'"
     if remote:
         return await remote.get_output(sacct_command, hide=True)
     result = await run(tuple(shlex.split(sacct_command)), hide=True)

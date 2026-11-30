@@ -71,8 +71,8 @@ async def test_cluv_status(table: Literal["clusters", "jobs", "all"], all_jobs: 
 def test_bar_shows_used_and_total_size():
     """Storage bars show the used/total size, not just a percentage."""
     text = _bar(148, 500).plain
-    assert "148/500 GiB" in text
-    assert "30%" in text
+    # The percentage comes first, then the used/total size.
+    assert text == "▰▰▱▱▱▱▱▱▱▱   30% 148/500 GiB"
 
 
 def test_bar_without_quota_shows_no_size():

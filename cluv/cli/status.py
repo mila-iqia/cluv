@@ -357,7 +357,7 @@ def _bar(used: float, total: float, width: int = 10) -> Text:
     if not total:
         # Quota unknown: a "0/0 GiB" size would be misleading.
         return Text(f"{bar_str} {pct:4.0f}%", style=colour)
-    return Text(f"{bar_str} {used:.0f}/{total:.0f} GiB ({pct:.0f}%)", style=colour)
+    return Text(f"{bar_str} {pct:4.0f}% {used:.0f}/{total:.0f} GiB", style=colour)
 
 
 def _gpu_bar(idle: int, total: int, width: int = 10) -> Text:

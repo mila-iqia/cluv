@@ -200,4 +200,5 @@ project_dir = "$SCRATCH/repos/cluv"
 
 [tool.cluv.clusters.narval]
 cluster_link = "https://docs.alliancecan.ca/wiki/Narval"
-sbatch_args = { account = "def-bengioy" }                # Mila doesn't have an allocation on Narval anymore.
+# Mila doesn't have an allocation on Narval anymore.
+sbatch_args = { account = "def-bengioy" }

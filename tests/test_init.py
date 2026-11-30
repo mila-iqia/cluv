@@ -275,8 +275,9 @@ class TestMakeCluvConfig:
         ]
         assert config.clusters["narval"].sbatch_args == {}
         assert config.clusters["tamia"].sbatch_args == {"account": "aip-yourpi"}
-        # The comment on the account of Narval goes away with that account.
-        assert "allocation on Narval" not in text
+        # The account line of Narval goes away. Its comment is on the line above, so it stays.
+        assert "def-bengioy" not in text
+        assert "# Mila doesn't have an allocation on Narval anymore." in text
 
     def test_no_accounts(self) -> None:
         """Without the Mila cluster, none of the accounts of Mila members stays in the config."""

@@ -9,6 +9,10 @@
 # waits in the queue could otherwise start with newer code than it was submitted with. `cluv submit`
 # exports $GIT_COMMIT, the commit it synced to the cluster, and this script clones the project at
 # that commit on the local disk of each node ($SLURM_TMPDIR) to run the command from there.
+#
+# Don't modify this script: unlike the job script, which sbatch copies at submission, this one is
+# read from the project folder when the job starts. A change synced while jobs are queued would
+# apply to them too. Put the resources, modules and setup steps in a job script instead.
 set -euo pipefail
 
 if [ $# -eq 0 ]; then
@@ -27,23 +31,27 @@ echo "Command:    uv run $*"
 project_dir=$(pwd)
 if [ -n "${GIT_COMMIT:-}" ]; then
     # The project can be a subfolder of the git repo (a uv workspace member for example).
-    repo_root=$(git rev-parse --show-toplevel)
-    project_in_repo=$(realpath --relative-to="$repo_root" "$project_dir")
-    # $SLURM_TMPDIR is left unexpanded: it is node-local, so each node expands its own.
-    run_dir="\$SLURM_TMPDIR/$(basename "$repo_root")/$project_in_repo"
-    echo "Cloning the project at commit $GIT_COMMIT into $run_dir on each node"
+    # The commands below run on each node with `srun`, which passes them the exported variables.
+    # They are in single quotes, so that each node expands the variables itself ($SLURM_TMPDIR is
+    # node-local) and no space or quote in a path can break the command.
+    export REPO_ROOT REPO_NAME PROJECT_IN_REPO
+    REPO_ROOT=$(git rev-parse --show-toplevel)
+    REPO_NAME=$(basename "$REPO_ROOT")
+    PROJECT_IN_REPO=$(realpath --relative-to="$REPO_ROOT" "$project_dir")
+    echo "Cloning the project at commit $GIT_COMMIT into \$SLURM_TMPDIR/$REPO_NAME on each node"
     # Once per node, not once per task. The uv cache is usually on another filesystem than
     # $SLURM_TMPDIR, so uv can't hardlink from it and copies the packages instead.
-    srun --ntasks-per-node=1 --ntasks="$SLURM_JOB_NUM_NODES" bash -ec "
-        git clone --quiet '$repo_root' \$SLURM_TMPDIR/$(basename "$repo_root")
-        git -C $run_dir checkout --quiet --detach $GIT_COMMIT
-        UV_LINK_MODE=copy uv sync --directory=$run_dir"
+    srun --ntasks-per-node=1 --ntasks="$SLURM_JOB_NUM_NODES" bash -ec '
+        git clone --quiet "$REPO_ROOT" "$SLURM_TMPDIR/$REPO_NAME"
+        cd "$SLURM_TMPDIR/$REPO_NAME/$PROJECT_IN_REPO"
+        git checkout --quiet --detach "$GIT_COMMIT"
+        UV_LINK_MODE=copy uv sync'
+    # One `uv run` per Slurm task, from the clone. The command is passed as arguments ("$@") to
+    # keep its quoting.
+    srun bash -c 'cd "$SLURM_TMPDIR/$REPO_NAME/$PROJECT_IN_REPO" && exec uv run "$@"' _ "$@"
 else
     echo "WARNING: \$GIT_COMMIT is not set, so the job runs from $project_dir, whose code can" >&2
     echo "change while the job is queued. Submit with 'cluv submit' to set it." >&2
-    run_dir="$project_dir"
+    # One `uv run` per Slurm task, from the project folder.
+    srun uv run "$@"
 fi
-
-# One `uv run` per Slurm task. Each task expands $SLURM_TMPDIR in $run_dir itself, and the
-# command's arguments are passed as "$@" to keep their quoting.
-srun bash -c "uv run --directory=$run_dir \"\$@\"" _ "$@"

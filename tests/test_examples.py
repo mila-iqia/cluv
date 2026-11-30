@@ -80,12 +80,6 @@ async def skip_unless_connected(cluster: str) -> None:
                         strict=True,
                     ),
                     pytest.mark.xfail(
-                        cluster in ("trillium", "trillium-gpu"),
-                        # TODO: make it strict (or remove it) once checked on these clusters.
-                        reason="Job output can't be in $HOME. They now have their own job script without --mem.",
-                        strict=False,
-                    ),
-                    pytest.mark.xfail(
                         cluster in ("killarney",),
                         reason="TODO: Submitting jobs from directories residing in /home is not permitted.",
                         strict=True,

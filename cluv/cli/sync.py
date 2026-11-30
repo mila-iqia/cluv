@@ -64,21 +64,19 @@ async def sync(
     """
     disabled = get_disabled_clusters()
     print_disabled_clusters(disabled)
-    here = current_cluster()
 
+    # The current cluster stays in `cluster_to_remote` (mapped to None) when it is a target: there
+    # is nothing to sync with it, but it may need a copy of the dataset.
     if clusters:
-        # Filter out explicitly-requested clusters that are disabled, and the current cluster
-        # (nothing to sync with ourselves).
-        enabled_clusters = [c for c in clusters if c not in disabled and c != here]
+        # Filter out explicitly-requested clusters that are disabled.
+        enabled_clusters = [c for c in clusters if c not in disabled]
         cluster_to_remote = (
             await get_cluster_to_remote(enabled_clusters) if enabled_clusters else {}
         )
     else:
         # No cluster passed: sync with every cluster we have an active SSH connection to.
         cluster_to_remote = await get_cluster_to_remote(None)
-        cluster_to_remote = {
-            c: r for c, r in cluster_to_remote.items() if c not in disabled and c != here
-        }
+        cluster_to_remote = {c: r for c, r in cluster_to_remote.items() if c not in disabled}
 
     remotes = [remote for remote in cluster_to_remote.values() if remote]
     if not remotes:
@@ -87,7 +85,7 @@ async def sync(
             "Use `cluv login` to login and create reusable connections."
         )
 
-    await sync_common_part(remotes, sync_datasets=sync_datasets)
+    await sync_common_part(cluster_to_remote, sync_datasets=sync_datasets)
 
     remotes_to_sync = _remotes_to_actually_sync(remotes)
     skipped = [r.hostname for r in remotes if r not in remotes_to_sync]
@@ -107,23 +105,32 @@ async def sync(
     return remotes
 
 
-async def pull_datasets_if_needed(here: str | None, config: CluvConfig, all_remotes: list[Remote]):
+async def pull_datasets_if_needed(
+    here: str | None, config: CluvConfig, cluster_to_remote: dict[str, Remote | None]
+):
+    """Copies the data from the `data_source` cluster to this machine, if a target needs it.
+
+    `cluster_to_remote` maps each target cluster to its `Remote`, and the current cluster to None
+    when it is a target.
+    """
     with set_context(console_lock, asyncio.Lock()):
         if (
-            config.data_source
-            and ":" in config.data_source  # "[cluster:]path" (POSIX-only tool)
-            and (source_cluster := config.data_source.split(":", 1)[0]) != here
+            (source_cluster := config.data_source_cluster)
+            and (source_path := config.data_source_path)
+            and source_cluster != here
+            # Jobs on the source cluster read the data at `data_source` directly, so only pull
+            # when another target cluster needs a copy of it.
+            and any(cluster != source_cluster for cluster in cluster_to_remote)
         ):
-            _source_host, _, source_path = config.data_source.partition(":")
             # Fetch the data from the source cluster and copy it to the local datasets_path.
-            source_remote = next(
-                (r for r in all_remotes if r.hostname == source_cluster),
-                await get_remote_without_2fa_prompt(_source_host),
+            source_remote = cluster_to_remote.get(source_cluster) or (
+                await get_remote_without_2fa_prompt(source_cluster)
             )
             if not source_remote:
+                connected = [r.hostname for r in cluster_to_remote.values() if r]
                 raise RuntimeError(
                     f"[red]Unable to sync datasets, need a connection to the source cluster "
-                    f"({source_cluster})[/red]. Current connections: {[r.hostname for r in all_remotes]}\n"
+                    f"({source_cluster})[/red]. Current connections: {connected}\n"
                     f"Use `cluv login {source_cluster}` to create a reusable connection to the "
                     f"source cluster."
                 )
@@ -210,15 +217,20 @@ async def get_active_remotes() -> list[Remote]:
     return remotes
 
 
-async def sync_common_part(remotes: list[Remote], sync_datasets: bool = True) -> None:
+async def sync_common_part(
+    cluster_to_remote: dict[str, Remote | None], sync_datasets: bool = True
+) -> None:
     """Sync steps that only need to happen once, regardless of how many clusters we're syncing
     or submitting to: push the local commit, and pull the dataset from its source cluster if
     needed.
+
+    `cluster_to_remote` maps each target cluster to its `Remote`, and the current cluster to None
+    when it is a target.
     """
     config = get_cluv_config()
     await run_git_push_if_needed()
     if sync_datasets:
-        await pull_datasets_if_needed(current_cluster(), config, remotes)
+        await pull_datasets_if_needed(current_cluster(), config, cluster_to_remote)
 
 
 async def sync_per_cluster_part(
@@ -296,20 +308,20 @@ async def sync_per_cluster_part(
         for run_path in new_runs:
             console.print(f"  {run_path}")
 
-    if sync_datasets and config.data_source:
-        here = current_cluster()
-        if ":" not in config.data_source:
+    # Jobs on the source cluster read the data at `data_source` directly (see
+    # `current_cluster_config`), so there is nothing to push to it.
+    if sync_datasets and config.data_source and config.data_source_cluster != cluster:
+        if config.data_source_cluster is None:
             # data_source is a local path; use it directly as the source.
             # Note: this tool targets POSIX (Linux/macOS) systems only; Windows drive-letter
             # paths (e.g. C:\...) are not supported.
             local_dataset_path = Path(os.path.expandvars(config.data_source))
         else:
-            local_dataset_path = (
-                config.get_cluster_config(here) if here else config
-            ).datasets_path
+            # Where `pull_datasets_if_needed` put the data, or the `data_source` path itself when
+            # running on the source cluster.
+            local_dataset_path = get_datasets_path()
             if not local_dataset_path:
                 raise RuntimeError("data_source is set, so datasets_path should also be set!")
-            local_dataset_path = Path(os.path.expandvars(str(local_dataset_path)))
         await _push_datasets_to_remote(local_dataset_path, remote, config, project_state)
         _save()
 
@@ -440,13 +452,8 @@ def _is_github_pr_ref(github_ref: str) -> bool:
 
 async def clone_project(
     remote: Remote, project_path: PurePosixPath, project_state: ProjectStateOnCluster
-):
-    """Setup the project repo on all the remote clusters.
-
-    New idea:
-    - Assume GitHub. Push to GitHub if needed. Clone from github on the remotes.
-    - Worry about authentication later, just raise an error if need be for now.
-    """
+) -> None:
+    """Setup the project repo on all the remote clusters."""
     current_git_commit = subprocess.getoutput("git rev-parse HEAD").strip()
 
     # In the case of a subproject (like the examples in the cluv repo), these are different!
@@ -529,60 +536,63 @@ async def clone_project(
     # repo root, since the project subdir might not exist on the main/master branch!
     await remote.run(f"git -C {cluster_repo_dir} fetch --all --prune", hide=True, env=gitenv)
 
+    # From the GitHub docs:
+    # https://docs.github.com/en/actions/reference/workflows-and-actions/variables
+    #     GITHUB_HEAD_REF: "The head ref or source branch of the pull request in a workflow run.
+    #      This property is only set when the event that triggers a workflow run is either
+    #      pull_request or pull_request_target. For example, feature-branch-1."
+    github_head_ref = os.environ.get("GITHUB_HEAD_REF", "").strip()
+
     if not detached_head:
         # Simplest case. We're on a branch, life is good.
         await remote.run(
             f"git -C {cluster_repo_dir} checkout {current_git_branch}", hide=False, env=gitenv
         )
         await remote.run(f"git -C {cluster_repo_dir} pull", hide=False, env=gitenv)
-
-        # Set the checked out commit for that project on that cluster. This will be written to the
-        # cache to avoid unnecessary syncs later.
-        await _update_submodules(remote, cluster_repo_dir, gitenv)
-        project_state.checked_out_git_commit = current_git_commit
-        return
-
-    # Detached head (not on a branch), for example in a CI run on GitHub (pull request/push/release)
-
-    github_head_ref = os.environ.get("GITHUB_HEAD_REF", "").strip()
-    # Quote in case there are spaces or other weird characters perhaps embedded in the branch name,
-    # to avoid command injection vulnerabilities. We also check for some weird characters in the
-    # branch name later on, but this is just in case.
-    github_head_ref = shlex.quote(github_head_ref)
-
-    # From the GitHub docs:
-    # https://docs.github.com/en/actions/reference/workflows-and-actions/variables
-    #     GITHUB_HEAD_REF: "The head ref or source branch of the pull request in a workflow run.
-    #      This property is only set when the event that triggers a workflow run is either
-    #      pull_request or pull_request_target. For example, feature-branch-1."
-
-    if not github_head_ref:
-        # Push on master, for example after merging a PR.
+    elif not github_head_ref:
+        # Detached head with no PR branch: either a CI push on master (for example right after
+        # merging a PR), or someone checked out a commit locally. Just detach at that exact commit.
         await remote.run(
             f"git -C {cluster_repo_dir} checkout --detach {current_git_commit}",
             hide=False,
             env=gitenv,
         )
-        await _update_submodules(remote, cluster_repo_dir, gitenv)
-        project_state.checked_out_git_commit = current_git_commit
-        return
+    else:
+        # Detached head with GITHUB_HEAD_REF set: a GitHub CI run on a pull request.
+        await _checkout_github_ci_head(
+            remote, cluster_repo_dir, gitenv, git_remote_name, github_head_ref
+        )
 
-    # GITHUB_HEAD_REF is set, because we're in a pull request CI run.
+    # Set the checked out commit for that project on that cluster. This will be written to the
+    # cache to avoid unnecessary syncs later.
+    await _update_submodules(remote, cluster_repo_dir, gitenv)
+    project_state.checked_out_git_commit = current_git_commit
+
+
+async def _checkout_github_ci_head(
+    remote: Remote,
+    cluster_repo_dir: PurePosixPath,
+    gitenv: dict[str, str],
+    git_remote_name: str,
+    github_head_ref: str,
+) -> None:
+    """Checks out the branch GITHUB_HEAD_REF points to, for a detached-head GitHub CI run."""
     if (
         not re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*", github_head_ref)
         or ".." in github_head_ref
     ):
         raise RuntimeError(f"Invalid GITHUB_HEAD_REF value: {github_head_ref!r}")
+    # Quote in case there are spaces or other weird characters perhaps embedded in the branch name,
+    # to avoid command injection vulnerabilities. We also check for some weird characters in the
+    # branch name above, but this is just in case.
+    github_head_ref = shlex.quote(github_head_ref)
 
+    # The PR ref on the base repo (e.g. 'refs/pull/72/merge') when run by GitHub Actions for a PR.
+    # Unlike the PR head branch, this ref exists on the base repo even when the PR comes
+    # from a fork, so the project clones on the clusters can fetch it from their remote.
+    # GitHub docs: "The fully-formed ref of the branch or tag that triggered the workflow run."
     github_ref = os.environ.get("GITHUB_REF", "").strip()
     github_ref = shlex.quote(github_ref)
-    """The PR ref on the base repo (e.g. 'refs/pull/72/merge') when run by GitHub Actions for a PR.
-
-    Unlike the PR head branch, this ref exists on the base repo even when the PR comes
-    from a fork, so the project clones on the clusters can fetch it from their remote.
-
-    GitHub docs: "The fully-formed ref of the branch or tag that triggered the workflow run."
-    """
 
     if _is_github_pr_ref(github_ref):
         # The head branch of a PR from a fork doesn't exist on the base repo, so
@@ -597,8 +607,6 @@ async def clone_project(
             hide=False,
             env=gitenv,
         )
-        await _update_submodules(remote, cluster_repo_dir, gitenv)
-        project_state.checked_out_git_commit = current_git_commit
         return
 
     # GITHUB_REF was not a PR ref, so it could be a release or a tag? Or a branch that exists on the
@@ -616,8 +624,6 @@ async def clone_project(
         hide=False,
         env=gitenv,
     )
-    await _update_submodules(remote, cluster_repo_dir, gitenv)
-    project_state.checked_out_git_commit = current_git_commit
 
 
 async def _update_submodules(remote: Remote, repo_dir: PurePosixPath, gitenv: dict[str, str]):
@@ -679,6 +685,12 @@ async def _push_datasets_to_remote(
     local_source: Path, remote: Remote, config: CluvConfig, project_state: ProjectStateOnCluster
 ):
     """Push dataset from a local path to the remote cluster's datasets_path."""
+    datasets_path = config.get_cluster_config(remote.hostname).datasets_path
+    if not datasets_path:
+        raise RuntimeError(
+            f"`cluv.datasets_path` must be set in the Cluv config section of pyproject.toml to "
+            f"push datasets to {remote.hostname}."
+        )
     last_datasets_dir_edit_time = datetime.datetime.fromtimestamp(local_source.stat().st_mtime)
 
     # Skip if we pushed after the last edit to the local source path.
@@ -690,7 +702,7 @@ async def _push_datasets_to_remote(
             f"changed since. Skipping."
         )
         return
-    datasets_path_template = str(config.get_cluster_config(remote.hostname).datasets_path)
+    datasets_path_template = str(datasets_path)
     resolved_path = (
         await remote.get_output(
             f"bash --login -c 'echo {datasets_path_template}'", hide=True, display=False

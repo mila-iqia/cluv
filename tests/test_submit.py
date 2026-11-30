@@ -692,7 +692,8 @@ class TestGetSbatchCommand:
         job_script = project_dir / "job.sh"
         job_script.touch(0o755)
 
-        with caplog.at_level("WARNING"):
+        # A test that ran `main()` with `-q` may have left the `cluv` logger at CRITICAL.
+        with caplog.at_level("WARNING", logger="cluv"):
             [submission] = await get_submissions(
                 cluster="mila",
                 remote=None,
@@ -772,7 +773,8 @@ class TestGetSbatchCommand:
         job_script = project_dir / "job.sh"
         job_script.write_text(f"#!/bin/bash\n{directive}\necho Hello World\n")
 
-        with caplog.at_level("WARNING"):
+        # A test that ran `main()` with `-q` may have left the `cluv` logger at CRITICAL.
+        with caplog.at_level("WARNING", logger="cluv"):
             build_sbatch_command(
                 cluster="mila", job_script=job_script, sbatch_args={}, program_args=[]
             )

@@ -22,11 +22,14 @@ from cluv.cli.init import (
     check_git,
     check_home_dir,
     check_job_script,
+    check_job_script_paths,
     check_symlink_to_scratch,
     default_answers,
+    init,
     make_cluv_config,
 )
 from cluv.cli.init_utils import cluster_checks
+from cluv.cli.init_utils.cluster_checks import Check, Status
 from cluv.cli.init_utils.template import (
     get_cluster_name,
     get_cluster_names,
@@ -696,7 +699,7 @@ class TestAskQuestions:
         ask_questions(TEMPLATE, self.defaults, HOME_PROJECT_DIR, SCRATCH_PROJECT_DIR)
 
         placeholder = placeholders["Where should the project go on the clusters?"]
-        assert [part for _style, part in placeholder] == [HOME_PROJECT_DIR]
+        assert [part for _, part in placeholder] == [HOME_PROJECT_DIR]
 
     @pytest.mark.parametrize(
         ("clusters", "expected_note"),
@@ -854,3 +857,101 @@ class TestJobScriptCheck:
         """The `job*.sh` scripts only hold the resources of their clusters, then run `run.sh`."""
         for job_script in (REPO_ROOT / "scripts").glob("job*.sh"):
             assert 'exec bash scripts/run.sh "$@"' in job_script.read_text(), job_script.name
+
+
+def make_cluv_config_with_clusters(**clusters: dict[str, str]) -> CluvConfig:
+    """A cluv config with these clusters, with `scripts/job.sh` as default job script."""
+    return CluvConfig.model_validate(
+        {"results_path": "$SCRATCH/logs", "job_script_path": JOB_SCRIPT_PATH, "clusters": clusters}
+    )
+
+
+class TestCheckJobScriptPaths:
+    def test_job_scripts_of_the_config(self, tmp_path: Path) -> None:
+        """The default job script of each cluster has to be in the project. Each job script is
+        checked once."""
+        (tmp_path / JOB_SCRIPT_PATH).parent.mkdir()
+        (tmp_path / JOB_SCRIPT_PATH).touch()
+        config = make_cluv_config_with_clusters(
+            mila={}, narval={}, rorqual={"job_script_path": "scripts/rorqual_job.sh"}
+        )
+
+        with console.capture() as capture:
+            check_job_script_paths(tmp_path, config)
+
+        assert " ".join(capture.get().split()) == (
+            "✔ Job script of the config found: scripts/job.sh "
+            "✘ Job script of the config not found: scripts/rorqual_job.sh. "
+            "Fix `job_script_path` in pyproject.toml."
+        )
+
+    def test_no_job_script_path(self, tmp_path: Path) -> None:
+        config = CluvConfig.model_validate({"results_path": "logs", "clusters": {"mila": {}}})
+
+        with console.capture() as capture:
+            check_job_script_paths(tmp_path, config)
+
+        assert capture.get() == ""
+
+
+@pytest.mark.parametrize(
+    ("status", "message"),
+    [
+        (Status.OK, "Your cluv config is ready to go !"),
+        (
+            Status.FAIL,
+            "Some clusters have problems: fix them (see above), then run cluv init again to "
+            "check them.",
+        ),
+    ],
+)
+def test_message_after_the_checks(
+    status: Status, message: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`cluv init` says that the config is ready only when no cluster has a problem."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("SCRATCH", raising=False)
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.cluv]\nresults_path = "logs"\n\n[tool.cluv.clusters.rorqual]\n'
+    )
+    monkeypatch.setattr(CLUV_INIT_MODULE, "check_git", lambda: None)
+
+    async def fake_check_clusters(*args, **kwargs) -> dict[str, list[Check]]:
+        return {"rorqual": [Check(status, "message")]}
+
+    monkeypatch.setattr(CLUV_INIT_MODULE, "check_clusters", fake_check_clusters)
+
+    with console.capture() as capture:
+        init(quiet=True)
+
+    assert message in " ".join(capture.get().split())
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, EOFError])
+def test_cancel_the_checks(
+    error: type[BaseException], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ctrl-C (KeyboardInterrupt) during the checks of the clusters, or Ctrl-D (EOFError) at the
+    question about connecting to the clusters, stops `cluv init` with a message and the exit code
+    1, instead of a traceback."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("SCRATCH", raising=False)
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.cluv]\nresults_path = "logs"\n\n[tool.cluv.clusters.rorqual]\n'
+    )
+    monkeypatch.setattr(CLUV_INIT_MODULE, "check_git", lambda: None)
+
+    async def cancel(*args, **kwargs) -> dict[str, list[Check]]:
+        raise error
+
+    monkeypatch.setattr(CLUV_INIT_MODULE, "check_clusters", cancel)
+
+    with console.capture() as capture, pytest.raises(SystemExit) as exc_info:
+        init(quiet=True)
+
+    assert exc_info.value.code == 1
+    assert "Cancelled: the clusters weren't checked. Run cluv init again to check them." in (
+        " ".join(capture.get().split())
+    )

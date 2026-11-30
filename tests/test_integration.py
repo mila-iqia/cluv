@@ -332,7 +332,7 @@ def test_init_at_path(fake_home: Path) -> None:
     assert generated_config.results_path == f"$SCRATCH/logs/{project_path.name}"
     assert (project_path / "scripts").is_dir()
     assert (project_path / "scripts" / "job.sh").is_file()
-    assert (project_path / "scripts" / "safe_job.sh").is_file()
+    assert (project_path / "scripts" / "run.sh").is_file()
 
     expected_config = load_cluv_config(REPO_ROOT / "pyproject.toml")
     assert generated_config.clusters_names == expected_config.clusters_names

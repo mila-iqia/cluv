@@ -26,14 +26,21 @@ from cluv.cli.init import (
     default_answers,
     make_cluv_config,
 )
+from cluv.cli.init_utils import cluster_checks
+from cluv.cli.init_utils.template import (
+    get_cluster_name,
+    get_cluster_names,
+    load_cluv_config_template,
+    split_sections,
+)
 from cluv.config import CluvConfig, load_cluv_config
 from cluv.utils import console
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CLUV_INIT_MODULE = importlib.import_module("cluv.cli.init")
 JOB_SCRIPT_PATH = f"{SCRIPTS_DIR_PATH}/job.sh"
-TEMPLATE = CLUV_INIT_MODULE._load_cluv_config_template()
-TEMPLATE_CLUSTERS = CLUV_INIT_MODULE._cluster_names(TEMPLATE)
+TEMPLATE = load_cluv_config_template()
+TEMPLATE_CLUSTERS = get_cluster_names(TEMPLATE)
 # The accounts of Mila members on each cluster, from the template.
 TEMPLATE_ACCOUNTS = CLUV_INIT_MODULE._default_accounts(
     TEMPLATE, TEMPLATE_CLUSTERS, mila_access=True
@@ -48,6 +55,37 @@ def parse_config(text: str) -> CluvConfig:
 
 
 TEMPLATE_CONFIG = parse_config(TEMPLATE)
+
+
+def fake_ssh_config(
+    monkeypatch: pytest.MonkeyPatch,
+    entries: list[str],
+    keep_alive: tuple[str, ...] = (),
+    without_multiplexing: tuple[str, ...] = (),
+) -> None:
+    """Makes `ssh -G <host>` give the options of an SSH config with an entry for each host of
+    `entries`, and `ServerAliveInterval` for the hosts of `keep_alive`. The entries have
+    `ControlMaster`, `ControlPath` and `ControlPersist`, except the entries of the hosts of
+    `without_multiplexing`.
+
+    Without an entry for a host, the host name that `ssh -G` gives is the name of the host.
+    """
+
+    def get_ssh_options_for_host(host: str) -> dict[str, str]:
+        options = {
+            "hostname": f"{host}.example.com" if host in entries else host,
+            "serveraliveinterval": "120" if host in keep_alive else "0",
+            # What `ssh -G` gives when `ControlMaster` and `ControlPersist` aren't set.
+            "controlmaster": "false",
+            "controlpersist": "no",
+        }
+        if host in entries and host not in without_multiplexing:
+            options.update(
+                controlmaster="auto", controlpath="~/.ssh/cm-%r@%h:%p", controlpersist="yes"
+            )
+        return options
+
+    monkeypatch.setattr(cluster_checks, "get_ssh_options_for_host", get_ssh_options_for_host)
 
 
 class TestCheckHomeDir:
@@ -81,7 +119,7 @@ class TestCheckCluvConfig:
     ) -> None:
         """check_cluv_config() should add a cluv config section if the toml doesn't have it"""
         # With no cluster in ~/.ssh/config, all the clusters of the template are kept.
-        monkeypatch.setattr(CLUV_INIT_MODULE, "get_ssh_hostnames", lambda: set())
+        fake_ssh_config(monkeypatch, [])
         p = tmp_path / "pyproject.toml"
         p.touch()
 
@@ -105,7 +143,7 @@ class TestCheckCluvConfig:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """check_cluv_config(ask=True) writes the config from the answers to the questions."""
-        monkeypatch.setattr(CLUV_INIT_MODULE, "get_ssh_hostnames", lambda: set())
+        fake_ssh_config(monkeypatch, [])
         answer_questions(
             monkeypatch,
             mila_access=False,
@@ -127,7 +165,7 @@ class TestCheckCluvConfig:
     ) -> None:
         """Ctrl-C (KeyboardInterrupt) or Ctrl-D (EOFError) during the questions stops `cluv init`
         without writing a cluv config."""
-        monkeypatch.setattr(CLUV_INIT_MODULE, "get_ssh_hostnames", lambda: set())
+        fake_ssh_config(monkeypatch, [])
 
         def cancel(*args, **kwargs):
             raise error
@@ -191,20 +229,24 @@ class TestMakeCluvConfig:
                 assert set(flags) <= {"account"}, f"Flags other than `account` on {cluster}."
 
     def test_template_has_a_link_under_the_header_of_each_cluster(self) -> None:
-        """make_cluv_config() writes the accounts of a cluster under the header and the link to the
-        documentation of the cluster, so the template needs that link right under the header."""
-        for section in CLUV_INIT_MODULE._split_sections(TEMPLATE):
-            if CLUV_INIT_MODULE._cluster_name(section):
-                assert section[1].startswith("# https://"), f"No link under {section[0]}."
+        """make_cluv_config() writes the accounts of a cluster under the header and the
+        `cluster_link` line, so the template needs that line right under the header."""
+        for section in split_sections(TEMPLATE):
+            if get_cluster_name(section):
+                assert section[1].startswith('cluster_link = "https://'), (
+                    f"No link under {section[0]}."
+                )
 
     def test_links_stay_under_the_headers(self) -> None:
-        """The link to the documentation of each cluster stays right under the header of the
-        cluster when the accounts change, and when the `project_dir` of the cluster is removed."""
+        """The `cluster_link` of each cluster stays right under the header of the cluster when the
+        accounts change, and when the `project_dir` of the cluster is removed."""
         accounts = {cluster: ["def-yourpi"] for cluster in TEMPLATE_CLUSTERS}
-        text, _ = make_config(accounts=accounts, project_dir="$SCRATCH/code/my_project")
+        text, config = make_config(accounts=accounts, project_dir="$SCRATCH/code/my_project")
 
         for cluster in TEMPLATE_CLUSTERS:
-            assert f"\n[tool.cluv.clusters.{cluster}]\n# https://" in text, cluster
+            assert f"\n[tool.cluv.clusters.{cluster}]\ncluster_link = " in text, cluster
+            expected_link = TEMPLATE_CONFIG.clusters[cluster].cluster_link
+            assert config.clusters[cluster].cluster_link == expected_link
 
     def test_unchanged_accounts_keep_the_lines_of_the_template(self) -> None:
         text, config = make_config(accounts=TEMPLATE_ACCOUNTS)
@@ -242,18 +284,19 @@ class TestMakeCluvConfig:
         assert "bengioy" not in text
 
     def test_clusters_that_are_not_selected_are_commented_out(self) -> None:
-        """The clusters that aren't selected stay in the config, commented out, with the link to the
-        documentation of each cluster. Removing one `#` from the lines of these clusters enables
-        them, with the `env` and the `project_dir` of the template."""
+        """The clusters that aren't selected stay in the config, commented out, with the
+        `cluster_link` of each cluster. Removing one `#` from the lines of these clusters enables
+        them, with the `cluster_link`, the `env` and the `project_dir` of the template."""
         text, config = make_config(clusters=["rorqual"], accounts={"rorqual": ["def-yourpi"]})
 
         assert config.clusters_names == ["rorqual"]
         for cluster in TEMPLATE_CLUSTERS:
             if cluster != "rorqual":
-                assert f"\n# [tool.cluv.clusters.{cluster}]\n## https://" in text, cluster
+                assert f"\n# [tool.cluv.clusters.{cluster}]\n# cluster_link = " in text, cluster
         uncommented = parse_config(uncomment_clusters(text))
         assert uncommented.clusters_names == TEMPLATE_CLUSTERS
         for cluster, template_cluster in TEMPLATE_CONFIG.clusters.items():
+            assert uncommented.clusters[cluster].cluster_link == template_cluster.cluster_link
             assert uncommented.clusters[cluster].env == template_cluster.env
             expected_project_dir = SCRATCH_PROJECT_DIR if template_cluster.project_dir else None
             assert uncommented.clusters[cluster].project_dir == expected_project_dir
@@ -366,8 +409,7 @@ class TestScratchProjectDir:
 
 class TestDefaultAnswers:
     def test_clusters_from_the_ssh_config(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        ssh_hostnames = {"rorqual", "mila", "github.com"}
-        monkeypatch.setattr(CLUV_INIT_MODULE, "get_ssh_hostnames", lambda: ssh_hostnames)
+        fake_ssh_config(monkeypatch, ["rorqual", "mila", "github.com"])
 
         answers = default_answers(TEMPLATE, "my_project")
 
@@ -380,7 +422,7 @@ class TestDefaultAnswers:
     def test_no_default_accounts_without_the_mila_cluster(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(CLUV_INIT_MODULE, "get_ssh_hostnames", lambda: {"rorqual", "narval"})
+        fake_ssh_config(monkeypatch, ["rorqual", "narval"])
 
         answers = default_answers(TEMPLATE, "my_project")
 
@@ -390,7 +432,7 @@ class TestDefaultAnswers:
     def test_all_clusters_without_any_in_the_ssh_config(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(CLUV_INIT_MODULE, "get_ssh_hostnames", lambda: set())
+        fake_ssh_config(monkeypatch, [])
 
         answers = default_answers(TEMPLATE, "my_project")
 
@@ -400,13 +442,19 @@ class TestDefaultAnswers:
 
 
 class FakeQuestion:
-    """Stands in for a questionary question: returns a fixed answer."""
+    """Stands in for a questionary question: returns a fixed answer, or raises it when the answer
+    is an exception (Ctrl-C raises KeyboardInterrupt, and Ctrl-D raises EOFError)."""
 
     def __init__(self, answer):
         self.answer = answer
 
     def unsafe_ask(self):
+        if isinstance(self.answer, type) and issubclass(self.answer, BaseException):
+            raise self.answer
         return self.answer
+
+    async def unsafe_ask_async(self):
+        return self.unsafe_ask()
 
 
 def answer_questions(

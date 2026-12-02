@@ -125,7 +125,7 @@ def init(path: Path | None = None, quiet: bool = False) -> None:
         "=>  Learn more on how to use cluv with the [bold]documentation[/bold] : https://mila-iqia.github.io/cluv/"
     )
     console.print(
-        "=>  Check the [bold]ImageNet example[/bold] for a project that run on all clusters: https://github.com/mila-iqia/cluv/tree/master/examples/imagenet"
+        "=>  Check out the [bold]ImageNet example[/bold] for a example that works on all clusters: https://github.com/mila-iqia/cluv/tree/master/examples/imagenet"
     )
     console.print(
         "=> [bold] cluv login [/bold] : open a SSH connections to all configured clusters."

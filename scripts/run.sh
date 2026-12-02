@@ -1,4 +1,9 @@
 #!/bin/bash
+# ================================================================================
+# DO NOT MODIFY THIS SCRIPT: unlike the job script, which sbatch copies at submission, this one is
+# read from the project folder when the job starts. A change synced while jobs are queued would
+# apply to them too. Put the resources, modules and setup steps in a job script instead.
+# ================================================================================
 # Shared body of the job scripts created by `cluv init`. `job.sh` and the `job_<cluster>.sh`
 # scripts only hold the `#SBATCH` resources of their clusters, then run this script.
 #
@@ -9,10 +14,7 @@
 # waits in the queue could otherwise start with newer code than it was submitted with. `cluv submit`
 # exports $GIT_COMMIT, the commit it synced to the cluster, and this script clones the project at
 # that commit on the local disk of each node ($SLURM_TMPDIR) to run the command from there.
-#
-# Don't modify this script: unlike the job script, which sbatch copies at submission, this one is
-# read from the project folder when the job starts. A change synced while jobs are queued would
-# apply to them too. Put the resources, modules and setup steps in a job script instead.
+
 set -euo pipefail
 
 if [ $# -eq 0 ]; then
@@ -23,7 +25,7 @@ fi
 
 echo "Date:       $(date)"
 echo "Cluster:    ${CLUV_CLUSTER:-?}"
-echo "Nodes:      $SLURM_JOB_NODELIST ($SLURM_NTASKS tasks)"
+echo "Nodes:      $SLURM_JOB_NODELIST"
 echo "Git commit: ${GIT_COMMIT:-<not set>}"
 echo "Command:    uv run $*"
 

@@ -43,10 +43,20 @@ if [ -n "${GIT_COMMIT:-}" ]; then
     echo "Cloning the project at commit $GIT_COMMIT into \$SLURM_TMPDIR/$REPO_NAME on each node"
     # Once per node, not once per task. The uv cache is usually on another filesystem than
     # $SLURM_TMPDIR, so uv can't hardlink from it and copies the packages instead.
+    # The submodules are cloned from their copies in the project folder (checked out by
+    # `cluv sync`), since the compute nodes of most clusters have no internet access.
     srun --ntasks-per-node=1 --ntasks="$SLURM_JOB_NUM_NODES" bash -ec '
         git clone --quiet "$REPO_ROOT" "$SLURM_TMPDIR/$REPO_NAME"
-        cd "$SLURM_TMPDIR/$REPO_NAME/$PROJECT_IN_REPO"
+        cd "$SLURM_TMPDIR/$REPO_NAME"
         git checkout --quiet --detach "$GIT_COMMIT"
+        if [ -f .gitmodules ]; then
+            git config --file .gitmodules --get-regexp "\.path$" | while read -r key path; do
+                name=${key#submodule.}
+                git config "submodule.${name%.path}.url" "$REPO_ROOT/$path"
+            done
+            git -c protocol.file.allow=always submodule update --quiet --init --recursive
+        fi
+        cd "$PROJECT_IN_REPO"
         UV_LINK_MODE=copy uv sync'
     # One `uv run` per Slurm task, from the clone. The command is passed as arguments ("$@") to
     # keep its quoting.

@@ -74,8 +74,9 @@ the job sits in the Slurm queue for a while, a later `cluv sync` (or another
 starts.
 
 `cluv submit` exports `$GIT_COMMIT`, the commit it synced to the cluster. `run.sh` clones the
-project at that commit into `$SLURM_TMPDIR` (the local disk of each node), creates the virtual
-environment there with `uv sync`, and runs your command from there. The job always runs the exact
+project at that commit into `$SLURM_TMPDIR` (the local disk of each node), checks out its git
+submodules from the project folder (no internet access needed), creates the virtual environment
+there with `uv sync`, and runs your command from there. The job always runs the exact
 commit it was submitted with. Without `$GIT_COMMIT` (a job submitted with `sbatch` directly), it
 runs from the project folder and prints a warning.
 

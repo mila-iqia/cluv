@@ -89,7 +89,7 @@ def init(path: Path | None = None, quiet: bool = False) -> None:
     console.print("Validating project structure...")
 
     # Check if the job script exists
-    check_job_script(pyproject_path.parent, config.results_path)
+    check_job_script(pyproject_path.parent)
     check_job_script_paths(pyproject_path.parent, config)
 
     # Check if the results path is correctly symlinked to scratch
@@ -450,15 +450,13 @@ def check_symlink_to_scratch(project_path: Path, results_path: str, results_syml
         symlink_path.symlink_to(scratch_path, target_is_directory=True)
 
 
-def check_job_script(project_root: Path, results_path: str) -> None:
+def check_job_script(project_root: Path) -> None:
     """
     Check if job script templates exist. If not, create them.
     The scripts are templates for users to submit jobs to Slurm with cluv.
     """
-    project_root_for_script = get_home_project_dir(project_root)
     scripts_dir = project_root / SCRIPTS_DIR_PATH
-    script_templates_path = _get_script_templates_path()
-    script_templates = sorted(script_templates_path.glob("*.sh"))
+    script_templates = sorted(_get_script_templates_path().glob("*.sh"))
 
     if not script_templates:
         print_check(Status.WARN, "Warning: No script templates found.")
@@ -470,35 +468,7 @@ def check_job_script(project_root: Path, results_path: str) -> None:
         if script_path.exists():
             print_check(Status.OK, f"Job template script already exists at '{script_path}'.")
             continue
-        script_content = script_template.read_text()
-        script_content = re.sub(
-            r"^#SBATCH --output=.*$",
-            f"#SBATCH --output={results_path}/%j/slurm-%j.out",
-            script_content,
-            flags=re.MULTILINE,
-        )
-        script_content = re.sub(
-            r"^project_name=.*$",
-            f'project_name="{project_root.name}"',
-            script_content,
-            flags=re.MULTILINE,
-        )
-        script_content = re.sub(
-            r"^project_root=.*$",
-            f'project_root="{project_root_for_script}"',
-            script_content,
-            flags=re.MULTILINE,
-        )
-        script_content = re.sub(
-            r"^results_(?:dir|path)=.*$",
-            f'results_path="{results_path}"',
-            script_content,
-            flags=re.MULTILINE,
-        )
-        script_content = re.sub(
-            r"\$(?:\{results_dir\}|results_dir\b)", "$results_path", script_content
-        )
-        script_path.write_text(script_content)
+        script_path.write_text(script_template.read_text())
         console.print(f"Adding job template script at '{script_path}'.")
 
 

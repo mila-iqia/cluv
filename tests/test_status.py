@@ -8,7 +8,7 @@ from unittest import mock
 import pytest
 
 from cluv.cli import status
-from cluv.cli.status import ClusterStatus
+from cluv.cli.status import ClusterStatus, _bar
 from cluv.cli.sync import get_active_remotes
 from cluv.utils import console
 
@@ -66,6 +66,19 @@ async def test_cluv_status(table: Literal["clusters", "jobs", "all"], all_jobs: 
         # There should be "Cluster", some whitespace, and then "Job ID" in one of the lines.
         # This is somewhat reliable, those columns don't seem to wrap around.
         assert re.search(r"Cluster\s+Job ID", output)
+
+
+def test_bar_shows_used_and_total_size():
+    """Storage bars show the used/total size, not just a percentage."""
+    text = _bar(148, 500).plain
+    # The percentage comes first, then the used/total size.
+    assert text == "▰▰▱▱▱▱▱▱▱▱   30% 148/500 GiB"
+
+
+def test_bar_without_quota_shows_no_size():
+    """When the quota is unknown (0), don't print a misleading 0/0 GiB."""
+    text = _bar(0, 0).plain
+    assert "GiB" not in text
 
 
 async def _never_returns(*args, **kwargs):

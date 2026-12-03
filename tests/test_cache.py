@@ -1,6 +1,8 @@
 """Tests for the local project-state cache."""
 
 import json
+import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -40,6 +42,43 @@ def test_last_fetch_watermark_roundtrip(fake_cache_dir: Path):
 
 def test_last_fetch_watermark_defaults_to_none():
     assert ProjectStateOnCluster().last_fetch_watermark is None
+
+
+WRITE_CACHE_REPEATEDLY = """
+import sys
+from pathlib import Path
+
+import cluv.cache
+
+cache_dir, n_writes = Path(sys.argv[1]), int(sys.argv[2])
+cluv.cache._get_cache_dir = lambda: cache_dir
+cache = cluv.cache.CacheContent(
+    project_states={
+        f"cluster-{i}": cluv.cache.ProjectStateOnCluster(uv_version="0.9.0") for i in range(20)
+    }
+)
+for _ in range(n_writes):
+    cluv.cache.write_cache(cache)
+"""
+
+
+def test_read_cache_while_another_process_writes_it(fake_cache_dir: Path):
+    """Reading the cache while another cluv process writes it always gets a complete cache.
+
+    `write_cache` used to empty the cache file before writing the new content into it, so a
+    `read_cache` at that moment failed with a `ValidationError` (#283).
+    """
+    write_cache(CacheContent())
+    writer = subprocess.Popen(
+        [sys.executable, "-c", WRITE_CACHE_REPEATEDLY, str(fake_cache_dir), "500"]
+    )
+    try:
+        while writer.poll() is None:
+            read_cache()
+    finally:
+        writer.kill()
+        writer.wait()
+    assert writer.returncode == 0
 
 
 def _make_job(job_id: int) -> Job:

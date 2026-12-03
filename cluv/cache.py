@@ -1,6 +1,8 @@
 import dataclasses
 import json
 import logging
+import os
+import tempfile
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -215,9 +217,7 @@ def load_jobs() -> list[Job]:
         # diagnosable instead of silently empty.
         logger.warning(f"Dropped {skipped} unreadable job record(s) from {path}.")
     if migrated or skipped:
-        with path.open("w") as f:
-            for job in jobs:
-                f.write(json.dumps(_job_record(job)) + "\n")
+        _write_atomically(path, "".join(json.dumps(_job_record(job)) + "\n" for job in jobs))
     return jobs
 
 
@@ -236,7 +236,21 @@ def write_cache(cache: CacheContent):
     """Write the cache content to the (local) cache file."""
     cache_file = _get_cache_file()
     logger.debug("Writing cache to %s: %s", cache_file, cache)
-    cache_file.write_text(yaml.dump(asdict(cache), indent=2))
+    _write_atomically(cache_file, yaml.dump(asdict(cache), indent=2))
+
+
+def _write_atomically(path: Path, content: str) -> None:
+    """Write `content` to a temporary file, then rename that file to `path`.
+
+    Writing into `path` directly empties `path` first: a cluv process reading `path` at that
+    moment gets an empty or half-written file. A rename replaces `path` in one step, so a reader
+    sees either the old content or the new one.
+    """
+    with tempfile.NamedTemporaryFile(
+        "w", dir=path.parent, prefix=f".{path.name}.", delete=False
+    ) as temp_file:
+        temp_file.write(content)
+    os.replace(temp_file.name, path)
 
 
 def _get_cached_jobs_path() -> Path:

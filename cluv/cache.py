@@ -1,8 +1,11 @@
+import contextlib
 import dataclasses
+import fcntl
 import json
 import logging
 import os
 import tempfile
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -111,11 +114,10 @@ def get_cached_gpu_types(cluster: str) -> dict[str, float | None] | None:
 
 def save_gpu_types(cluster: str, gpu_types: dict[str, float | None]) -> None:
     """Save the GPU types of a cluster to the cache."""
-    cache = read_cache()
-    cache.gpu_types[cluster] = CachedGpuTypes(
-        fetched_at=datetime.now(tz=timezone.utc), gpu_types=gpu_types
-    )
-    write_cache(cache)
+    with update_cache() as cache:
+        cache.gpu_types[cluster] = CachedGpuTypes(
+            fetched_at=datetime.now(tz=timezone.utc), gpu_types=gpu_types
+        )
 
 
 def _job_record(job: Job) -> dict:
@@ -135,7 +137,8 @@ def _job_record(job: Job) -> dict:
 def save_job(job: Job) -> None:
     path = _get_cached_jobs_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a") as f:
+    # Under the cache lock: a job added while `load_jobs` rewrites the file would be lost.
+    with _cache_lock(), path.open("a") as f:
         f.write(json.dumps(_job_record(job)) + "\n")
 
 
@@ -189,35 +192,38 @@ def load_jobs() -> list[Job]:
     `_migrate_legacy_job_record`) and dropping any that are unreadable even after that.
 
     If migrating or dropping anything, rewrites the cache file with just the surviving
-    records in the current schema, so this only has to happen once.
+    records in the current schema, so this only has to happen once. The cache lock is held from
+    the read to the rewrite: otherwise, a job that another cluv process adds in between would be
+    missing from the rewritten file.
     """
     path = _get_cached_jobs_path()
     if not path.exists():
         return []
-    jobs = []
-    migrated = 0
-    skipped = 0
-    for line in path.read_text().splitlines():
-        try:
-            data = json.loads(line)
-            if isinstance(data.get("sbatch_args"), list):
-                data = _migrate_legacy_job_record(data)
-                migrated += 1
-            data["job_script"] = Path(data["job_script"])
-            data["submitted_at"] = datetime.fromisoformat(data["submitted_at"])
-            data.setdefault("remote", None)
-            jobs.append(Job(**data))
-        except Exception:
-            skipped += 1
-    if migrated:
-        logger.info(f"Migrated {migrated} job record(s) from an older cluv cache format.")
-    if skipped:
-        # Most likely records written by a version of cluv with a different Job schema
-        # (e.g. before a field was added/renamed) -- surfaced so "no jobs shown" is
-        # diagnosable instead of silently empty.
-        logger.warning(f"Dropped {skipped} unreadable job record(s) from {path}.")
-    if migrated or skipped:
-        _write_atomically(path, "".join(json.dumps(_job_record(job)) + "\n" for job in jobs))
+    with _cache_lock():
+        jobs = []
+        migrated = 0
+        skipped = 0
+        for line in path.read_text().splitlines():
+            try:
+                data = json.loads(line)
+                if isinstance(data.get("sbatch_args"), list):
+                    data = _migrate_legacy_job_record(data)
+                    migrated += 1
+                data["job_script"] = Path(data["job_script"])
+                data["submitted_at"] = datetime.fromisoformat(data["submitted_at"])
+                data.setdefault("remote", None)
+                jobs.append(Job(**data))
+            except Exception:
+                skipped += 1
+        if migrated:
+            logger.info(f"Migrated {migrated} job record(s) from an older cluv cache format.")
+        if skipped:
+            # Most likely records written by a version of cluv with a different Job schema
+            # (e.g. before a field was added/renamed) -- surfaced so "no jobs shown" is
+            # diagnosable instead of silently empty.
+            logger.warning(f"Dropped {skipped} unreadable job record(s) from {path}.")
+        if migrated or skipped:
+            _write_atomically(path, "".join(json.dumps(_job_record(job)) + "\n" for job in jobs))
     return jobs
 
 
@@ -233,7 +239,11 @@ def read_cache() -> CacheContent:
 
 
 def write_cache(cache: CacheContent):
-    """Write the cache content to the (local) cache file."""
+    """Write the cache content to the (local) cache file.
+
+    To change the cache, use `update_cache`: it also keeps cluv processes that change the cache
+    at the same time from erasing each other's changes.
+    """
     cache_file = _get_cache_file()
     logger.debug("Writing cache to %s: %s", cache_file, cache)
     _write_atomically(cache_file, yaml.dump(asdict(cache), indent=2))
@@ -251,6 +261,39 @@ def _write_atomically(path: Path, content: str) -> None:
     ) as temp_file:
         temp_file.write(content)
     os.replace(temp_file.name, path)
+
+
+@contextlib.contextmanager
+def update_cache() -> Iterator[CacheContent]:
+    """Read the cache, let the caller change it, then write the changed cache.
+
+    The cache lock is held from the read to the write: otherwise, a change that another cluv
+    process writes in between would be erased by this write.
+    """
+    with _cache_lock():
+        cache = read_cache()
+        yield cache
+        write_cache(cache)
+
+
+@contextlib.contextmanager
+def _cache_lock() -> Iterator[None]:
+    """Hold the cache lock, after waiting for the other cluv processes to release the lock.
+
+    The lock is a `flock` on `cache.lock`, a file that stays empty: the cache files get replaced
+    on each write (see `_write_atomically`), and a lock on a replaced file protects nothing. The
+    operating system releases the lock when the file gets closed, which also happens when cluv
+    crashes. Some network filesystems refuse `flock`: cluv then goes on without the lock.
+
+    Don't take the lock again while holding it: the second `flock` would wait for the first one
+    forever.
+    """
+    with open(_get_cache_dir() / "cache.lock", "w") as lock_file:
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+        except OSError as error:
+            logger.debug("Could not lock the cache, going on without the lock: %s", error)
+        yield
 
 
 def _get_cached_jobs_path() -> Path:
@@ -281,12 +324,11 @@ def disable_cluster(cluster: str, disabled_until: datetime | None = None) -> Non
         disabled_until: When to automatically re-enable the cluster. If None, the cluster
             is disabled indefinitely until manually re-enabled with `enable_cluster`.
     """
-    cache = read_cache()
-    cache.disabled_clusters[cluster] = DisabledCluster(
-        disabled_at=datetime.now(tz=timezone.utc),
-        disabled_until=disabled_until,
-    )
-    write_cache(cache)
+    with update_cache() as cache:
+        cache.disabled_clusters[cluster] = DisabledCluster(
+            disabled_at=datetime.now(tz=timezone.utc),
+            disabled_until=disabled_until,
+        )
 
 
 def _ensure_utc(dt: datetime) -> datetime:
@@ -294,6 +336,12 @@ def _ensure_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt
+
+
+def _has_expired(disabled: DisabledCluster) -> bool:
+    """Whether the disable period of a cluster is over."""
+    until = disabled.disabled_until
+    return until is not None and datetime.now(tz=timezone.utc) >= _ensure_utc(until)
 
 
 def enable_cluster(cluster: str) -> bool:
@@ -305,12 +353,9 @@ def enable_cluster(cluster: str) -> bool:
     Returns:
         True if the cluster was disabled and has now been enabled, False if it wasn't disabled.
     """
-    cache = read_cache()
-    if cluster not in cache.disabled_clusters:
-        return False
-    cache.disabled_clusters.pop(cluster)
-    write_cache(cache)
-    return True
+    with update_cache() as cache:
+        was_disabled = cache.disabled_clusters.pop(cluster, None) is not None
+    return was_disabled
 
 
 def is_cluster_disabled(cluster: str) -> bool:
@@ -325,18 +370,7 @@ def is_cluster_disabled(cluster: str) -> bool:
     Returns:
         True if the cluster is currently disabled, False otherwise.
     """
-    cache = read_cache()
-    disabled = cache.disabled_clusters.get(cluster)
-    if disabled is None:
-        return False
-    if disabled.disabled_until is None:
-        return True
-    if datetime.now(tz=timezone.utc) >= _ensure_utc(disabled.disabled_until):
-        # Expiry has passed — auto-remove and re-enable.
-        cache.disabled_clusters.pop(cluster)
-        write_cache(cache)
-        return False
-    return True
+    return cluster in get_disabled_clusters()
 
 
 def get_disabled_clusters() -> dict[str, DisabledCluster]:
@@ -345,16 +379,13 @@ def get_disabled_clusters() -> dict[str, DisabledCluster]:
     Clusters whose disable period has expired are automatically removed and not returned.
     """
     cache = read_cache()
-    now = datetime.now(tz=timezone.utc)
-    expired = [
-        cluster
-        for cluster, info in cache.disabled_clusters.items()
-        if info.disabled_until is not None and now >= _ensure_utc(info.disabled_until)
-    ]
-    if expired:
-        for cluster in expired:
-            cache.disabled_clusters.pop(cluster)
-        write_cache(cache)
+    if any(_has_expired(info) for info in cache.disabled_clusters.values()):
+        # Check the end dates again in the cache that `update_cache` reads: another cluv process
+        # may have disabled these clusters again since the read above.
+        with update_cache() as cache:
+            for cluster, info in list(cache.disabled_clusters.items()):
+                if _has_expired(info):
+                    cache.disabled_clusters.pop(cluster)
     return dict(cache.disabled_clusters)
 
 

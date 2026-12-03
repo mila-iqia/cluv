@@ -32,7 +32,7 @@ from hydra.types import HydraContext, TaskFunction
 from omegaconf import DictConfig, OmegaConf
 from submitit.slurm.slurm import SlurmExecutor, _make_sbatch_string
 
-from cluv.cache import ProjectStateOnCluster, read_cache, write_cache
+from cluv.cache import ProjectStateOnCluster, read_cache, update_cache
 from cluv.cli.submit import display_commands, submit
 from cluv.cli.sync import fetch_results, get_active_remotes, sync
 from cluv.config import CluvConfig, find_pyproject, get_cluv_config
@@ -555,10 +555,8 @@ async def run_sweep(
             if cluster_remote is not None
         )
     )
-    cache = read_cache()
-    for cluster, updated_project_state in project_states.items():
-        cache.project_states[cluster] = updated_project_state
-    write_cache(cache)
+    with update_cache() as cache:
+        cache.project_states.update(project_states)
 
     return job_infos
 

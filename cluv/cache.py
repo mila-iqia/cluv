@@ -338,12 +338,6 @@ def _ensure_utc(dt: datetime) -> datetime:
     return dt
 
 
-def _has_expired(disabled: DisabledCluster) -> bool:
-    """Whether the disable period of a cluster is over."""
-    until = disabled.disabled_until
-    return until is not None and datetime.now(tz=timezone.utc) >= _ensure_utc(until)
-
-
 def enable_cluster(cluster: str) -> bool:
     """Re-enable a previously disabled cluster.
 
@@ -378,14 +372,11 @@ def get_disabled_clusters() -> dict[str, DisabledCluster]:
 
     Clusters whose disable period has expired are automatically removed and not returned.
     """
-    cache = read_cache()
-    if any(_has_expired(info) for info in cache.disabled_clusters.values()):
-        # Check the end dates again in the cache that `update_cache` reads: another cluv process
-        # may have disabled these clusters again since the read above.
-        with update_cache() as cache:
-            for cluster, info in list(cache.disabled_clusters.items()):
-                if _has_expired(info):
-                    cache.disabled_clusters.pop(cluster)
+    now = datetime.now(tz=timezone.utc)
+    with update_cache() as cache:
+        for cluster, info in list(cache.disabled_clusters.items()):
+            if info.disabled_until is not None and now >= _ensure_utc(info.disabled_until):
+                cache.disabled_clusters.pop(cluster)
     return dict(cache.disabled_clusters)
 
 

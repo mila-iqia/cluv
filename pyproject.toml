@@ -150,6 +150,9 @@ cluster_link = "https://docs.mila.quebec/technical_reference/clusters/mila/"
 # Overrides specific to the Mila cluster.
 env = { UV_OFFLINE = "0", WANDB_MODE = "online" }
 
+[tool.cluv.clusters.lynx]
+cluster_link = "https://docs.mila.quebec/technical_reference/clusters/lynx/"
+
 [tool.cluv.clusters.tamia]
 cluster_link = "https://docs.alliancecan.ca/wiki/TamIA"
 
@@ -192,4 +195,5 @@ project_dir = "$SCRATCH/repos/cluv"
 
 [tool.cluv.clusters.narval]
 cluster_link = "https://docs.alliancecan.ca/wiki/Narval"
-sbatch_args = { account = "def-bengioy" }  # Mila doesn't have an allocation on Narval anymore.
+# Mila doesn't have an allocation on Narval anymore.
+sbatch_args = { account = "def-bengioy" }

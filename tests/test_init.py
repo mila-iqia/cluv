@@ -63,13 +63,13 @@ TEMPLATE_CONFIG = parse_config(TEMPLATE)
 def fake_ssh_config(
     monkeypatch: pytest.MonkeyPatch,
     entries: list[str],
-    keep_alive: tuple[str, ...] = (),
     without_multiplexing: tuple[str, ...] = (),
+    without_keep_alive: tuple[str, ...] = (),
 ) -> None:
     """Makes `ssh -G <host>` give the options of an SSH config with an entry for each host of
-    `entries`, and `ServerAliveInterval` for the hosts of `keep_alive`. The entries have
-    `ControlMaster`, `ControlPath` and `ControlPersist`, except the entries of the hosts of
-    `without_multiplexing`.
+    `entries`. The entries have `ControlMaster`, `ControlPath` and `ControlPersist`, except the
+    entries of the hosts of `without_multiplexing`, and `ServerAliveInterval` and
+    `ServerAliveCountMax`, except the entries of the hosts of `without_keep_alive`.
 
     Without an entry for a host, the host name that `ssh -G` gives is the name of the host.
     """
@@ -77,15 +77,18 @@ def fake_ssh_config(
     def get_ssh_options_for_host(host: str) -> dict[str, str]:
         options = {
             "hostname": f"{host}.example.com" if host in entries else host,
-            "serveraliveinterval": "120" if host in keep_alive else "0",
-            # What `ssh -G` gives when `ControlMaster` and `ControlPersist` aren't set.
+            # What `ssh -G` gives when these options aren't set.
             "controlmaster": "false",
             "controlpersist": "no",
+            "serveraliveinterval": "0",
+            "serveralivecountmax": "3",
         }
         if host in entries and host not in without_multiplexing:
             options.update(
                 controlmaster="auto", controlpath="~/.ssh/cm-%r@%h:%p", controlpersist="yes"
             )
+        if host in entries and host not in without_keep_alive:
+            options.update(serveraliveinterval="120", serveralivecountmax="5")
         return options
 
     monkeypatch.setattr(cluster_checks, "get_ssh_options_for_host", get_ssh_options_for_host)
@@ -259,6 +262,31 @@ class TestMakeCluvConfig:
             expected_sbatch_args = TEMPLATE_CONFIG.clusters[cluster].sbatch_args
             assert config.clusters[cluster].sbatch_args == expected_sbatch_args
         assert "Mila doesn't have an allocation on Narval anymore." in text
+
+    @pytest.mark.parametrize(
+        "section",
+        [
+            [
+                "[tool.cluv.clusters.narval]",
+                'cluster_link = "https://docs.alliancecan.ca/wiki/Narval"',
+                'sbatch_args = { account = "def-bengioy" }  # No allocation on Narval anymore.',
+            ],
+            [
+                "[tool.cluv.clusters.narval]",
+                'cluster_link = "https://docs.alliancecan.ca/wiki/Narval"',
+                "# No allocation on Narval anymore.",
+                'sbatch_args = { account = "def-bengioy" }',
+            ],
+        ],
+    )
+    def test_comment_on_the_accounts_goes_away_with_them(self, section: list[str]) -> None:
+        """The comment on the accounts goes away with them, at the end of their line or above it
+        (where TOML formatters move it)."""
+        assert CLUV_INIT_MODULE._set_accounts(section, ["def-me"]) == [
+            "[tool.cluv.clusters.narval]",
+            'cluster_link = "https://docs.alliancecan.ca/wiki/Narval"',
+            'sbatch_args = { account = "def-me" }',
+        ]
 
     def test_changed_accounts_replace_those_of_the_template(self) -> None:
         accounts = {
@@ -530,6 +558,51 @@ class TestAskQuestions:
         assert asked["Do you have access to the Mila cluster?"] == (not mila_access)
         expected_selection = ["mila", "rorqual"] if mila_access else ["rorqual"]
         assert asked["Which clusters do you want to use?"] == expected_selection
+
+    @pytest.mark.parametrize(
+        ("mila_access", "ssh_clusters", "expected_selection"),
+        [
+            (True, ["lynx", "rorqual"], ["mila", "lynx", "rorqual"]),
+            (True, ["rorqual"], ["mila", "rorqual"]),
+            (False, ["lynx", "rorqual"], ["rorqual"]),
+        ],
+    )
+    def test_lynx_is_selected_by_default_with_mila_access_and_an_ssh_entry(
+        self,
+        mila_access: bool,
+        ssh_clusters: list[str],
+        expected_selection: list[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Not every Mila member has access to Lynx: it's selected by default only for the users
+        who have access to the Mila cluster and a `Host lynx` entry in ~/.ssh/config."""
+        defaults = dataclasses.replace(self.defaults, clusters=ssh_clusters)
+        asked = answer_questions(
+            monkeypatch, mila_access=mila_access, clusters=["rorqual"], texts={}
+        )
+
+        ask_questions(TEMPLATE, defaults, HOME_PROJECT_DIR, SCRATCH_PROJECT_DIR)
+
+        assert asked["Which clusters do you want to use?"] == expected_selection
+
+    @pytest.mark.parametrize("mila_access", [True, False])
+    def test_no_account_for_lynx(self, mila_access: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Lynx is a Mila cluster: no question asks for an account there, and the config has no
+        account on Lynx, selected or not."""
+        asked = answer_questions(
+            monkeypatch, mila_access=mila_access, clusters=["lynx", "rorqual"], texts={}
+        )
+
+        answers = ask_questions(TEMPLATE, self.defaults, HOME_PROJECT_DIR, SCRATCH_PROJECT_DIR)
+
+        assert list(account_questions(asked)) == ["DRAC cluster rorqual?"]
+        config = parse_config(make_cluv_config(TEMPLATE, answers, SCRATCH_PROJECT_DIR))
+        assert config.clusters["lynx"].sbatch_args == {}
+        # Commented out when not selected, still without an (example) account.
+        answers.clusters = ["rorqual"]
+        text = make_cluv_config(TEMPLATE, answers, SCRATCH_PROJECT_DIR)
+        lynx_section = text.split("# [tool.cluv.clusters.lynx]\n")[1].split("\n\n")[0]
+        assert "account" not in lynx_section
 
     def test_no_account_question_for_the_mila_cluster(
         self, monkeypatch: pytest.MonkeyPatch

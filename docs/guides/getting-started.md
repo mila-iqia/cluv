@@ -86,7 +86,7 @@ For the clusters you don't want to use (no access, missing SSH entry, ...), you 
 ### Set your allocation accounts
 
 Some clusters require an `--account` for every job. `cluv init` asks for your accounts on each
-cluster, except the Mila cluster, where jobs usually don't need one. One question covers the
+cluster, except the Mila clusters (Mila and Lynx), where jobs usually don't need one. One question covers the
 clusters of the same kind (DRAC or PAICE) with the same suggested accounts. If you have access to
 the Mila cluster, it suggests Mila's allocations (`rrg-bengioy-ad`, `def-bengioy`), which are
 available to core Mila students. To change the accounts later, for example on a single cluster,

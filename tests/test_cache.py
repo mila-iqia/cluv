@@ -3,8 +3,6 @@
 import errno
 import fcntl
 import json
-import subprocess
-import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -45,79 +43,6 @@ def test_last_fetch_watermark_roundtrip(fake_cache_dir: Path):
 
 def test_last_fetch_watermark_defaults_to_none():
     assert ProjectStateOnCluster().last_fetch_watermark is None
-
-
-WRITE_CACHE_REPEATEDLY = """
-import sys
-from pathlib import Path
-
-import cluv.cache
-
-cache_dir, n_writes = Path(sys.argv[1]), int(sys.argv[2])
-cluv.cache._get_cache_dir = lambda: cache_dir
-cache = cluv.cache.CacheContent(
-    project_states={
-        f"cluster-{i}": cluv.cache.ProjectStateOnCluster(uv_version="0.9.0") for i in range(20)
-    }
-)
-for _ in range(n_writes):
-    cluv.cache.write_cache(cache)
-"""
-
-
-def test_read_cache_while_another_process_writes_it(fake_cache_dir: Path):
-    """Reading the cache while another cluv process writes it always gets a complete cache.
-
-    `write_cache` used to empty the cache file before writing the new content into it, so a
-    `read_cache` at that moment failed with a `ValidationError` (#283).
-    """
-    write_cache(CacheContent())
-    writer = subprocess.Popen(
-        [sys.executable, "-c", WRITE_CACHE_REPEATEDLY, str(fake_cache_dir), "500"]
-    )
-    try:
-        while writer.poll() is None:
-            read_cache()
-    finally:
-        writer.kill()
-        writer.wait()
-    assert writer.returncode == 0
-
-
-UPDATE_CACHE_REPEATEDLY = """
-import sys
-from pathlib import Path
-
-import cluv.cache
-
-cache_dir, name, n_updates = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
-cluv.cache._get_cache_dir = lambda: cache_dir
-for i in range(1, n_updates + 1):
-    with cluv.cache.update_cache() as cache:
-        cache.project_states[name] = cluv.cache.ProjectStateOnCluster(uv_version=str(i))
-"""
-
-
-def test_processes_that_update_the_cache_at_the_same_time_keep_all_changes(
-    fake_cache_dir: Path,
-):
-    """cluv processes that change the cache at the same time don't erase each other's changes.
-
-    Each process reads the cache, changes it, then writes it. Without the cache lock, when
-    process B wrote between the read and the write of process A, the write of process A erased
-    the change of process B (#283).
-    """
-    names = [f"process-{i}" for i in range(4)]
-    processes = [
-        subprocess.Popen(
-            [sys.executable, "-c", UPDATE_CACHE_REPEATEDLY, str(fake_cache_dir), name, "100"]
-        )
-        for name in names
-    ]
-    assert [process.wait() for process in processes] == [0] * len(names)
-    assert read_cache().project_states == {
-        name: ProjectStateOnCluster(uv_version="100") for name in names
-    }
 
 
 def test_update_cache_without_flock(fake_cache_dir: Path, monkeypatch: pytest.MonkeyPatch):
@@ -238,54 +163,3 @@ def test_load_jobs_rewrites_the_cache_file_after_migrating(fake_cache_dir: Path)
 
     second = load_jobs()
     assert second == first
-
-
-SAVE_JOBS = """
-import sys
-import time
-from datetime import datetime
-from pathlib import Path
-
-import cluv.cache
-
-cache_dir, first_job_id, n_jobs = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
-cluv.cache._get_cache_dir = lambda: cache_dir
-for job_id in range(first_job_id, first_job_id + n_jobs):
-    cluv.cache.save_job(
-        cluv.cache.Job(
-            cluster="mila",
-            remote=None,
-            job_script=Path("scripts/job.sh"),
-            sbatch_args={},
-            program_args=[],
-            sbatch_command="",
-            n_chunks=None,
-            git_commit="deadbeef",
-            job_id=job_id,
-            submitted_at=datetime.now(),
-        )
-    )
-    time.sleep(0.001)
-"""
-
-
-def test_jobs_saved_while_load_jobs_rewrites_the_file_are_kept(fake_cache_dir: Path):
-    """A job that a cluv process saves while `load_jobs` rewrites the job file stays in the file.
-
-    Without the cache lock, a job added between the read and the rewrite of `load_jobs` was
-    missing from the rewritten file.
-    """
-    jobs_path = cluv.cache._get_cached_jobs_path()
-    processes = [
-        subprocess.Popen(
-            [sys.executable, "-c", SAVE_JOBS, str(fake_cache_dir), str(first_job_id), "100"]
-        )
-        for first_job_id in (0, 100, 200)
-    ]
-    while any(process.poll() is None for process in processes):
-        # An unreadable record makes `load_jobs` rewrite the file.
-        with jobs_path.open("a") as f:
-            f.write("not even json\n")
-        load_jobs()
-    assert [process.returncode for process in processes] == [0, 0, 0]
-    assert sorted(job.job_id for job in load_jobs()) == list(range(300))

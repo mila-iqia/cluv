@@ -14,7 +14,7 @@ from typing import Literal
 import milatools.cli
 import milatools.utils.parallel_progress
 
-from cluv.cache import ProjectStateOnCluster, get_disabled_clusters, read_cache, write_cache
+from cluv.cache import ProjectStateOnCluster, get_disabled_clusters, read_cache, update_cache
 from cluv.cli.disable import print_disabled_clusters
 from cluv.cli.login import get_remote_without_2fa_prompt, login
 from cluv.config import CluvConfig, find_pyproject, get_cluv_config, load_cluv_config
@@ -269,12 +269,11 @@ async def sync_per_cluster_part(
         # Re-read the cache right before writing, instead of reusing the snapshot read at the
         # top of this function: multiple clusters' sync_per_cluster_part calls run concurrently
         # in the same event loop, each starting from its own initial read, so writing back a
-        # stale full snapshot would clobber other clusters' updates. read_cache/write_cache are
-        # synchronous (no `await` in between), so this merge-and-write is atomic with respect to
-        # the other concurrently-running cluster tasks.
-        cache = read_cache()
-        cache.project_states[cluster] = project_state
-        write_cache(cache)
+        # stale full snapshot would clobber other clusters' updates. `update_cache` does that
+        # re-read. Between its read and its write, there is no `await` (so the other cluster
+        # tasks can't run) and it holds the cache lock (so other cluv processes can't write).
+        with update_cache() as cache:
+            cache.project_states[cluster] = project_state
 
     await install_uv(remote, project_state)
     _save()

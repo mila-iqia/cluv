@@ -3,19 +3,17 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
 import cluv.__main__ as cluv_main
 import cluv.cache
 from cluv.cache import (
-    CacheContent,
     disable_cluster,
     enable_cluster,
     get_disabled_clusters,
     is_cluster_disabled,
-    read_cache,
-    write_cache,
 )
 from cluv.cli.disable import parse_duration
 
@@ -61,19 +59,9 @@ def test_parse_duration_invalid():
 
 
 @pytest.fixture
-def isolated_cache(monkeypatch: pytest.MonkeyPatch):
-    """Monkeypatch read_cache/write_cache to use an in-memory CacheContent."""
-    cache = CacheContent()
-
-    def _write_cache(content: CacheContent) -> None:
-        nonlocal cache
-        cache = content
-
-    def _read_cache() -> CacheContent:
-        return cache
-
-    monkeypatch.setattr(cluv.cache, read_cache.__name__, _read_cache)
-    monkeypatch.setattr(cluv.cache, write_cache.__name__, _write_cache)
+def isolated_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Point cluv's cache folder to a temporary folder."""
+    monkeypatch.setattr(cluv.cache, cluv.cache._get_cache_dir.__name__, lambda: tmp_path)
 
 
 def test_disable_cluster_indefinitely(isolated_cache):

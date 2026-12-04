@@ -1,5 +1,7 @@
 """Tests for the local project-state cache."""
 
+import errno
+import fcntl
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,6 +16,7 @@ from cluv.cache import (
     load_jobs,
     read_cache,
     save_job,
+    update_cache,
     write_cache,
 )
 
@@ -40,6 +43,20 @@ def test_last_fetch_watermark_roundtrip(fake_cache_dir: Path):
 
 def test_last_fetch_watermark_defaults_to_none():
     assert ProjectStateOnCluster().last_fetch_watermark is None
+
+
+def test_update_cache_without_flock(fake_cache_dir: Path, monkeypatch: pytest.MonkeyPatch):
+    """Some network filesystems refuse `flock`: cluv then changes the cache without the lock."""
+
+    def refuse_flock(file, operation):
+        raise OSError(errno.ENOSYS, "Function not implemented")
+
+    monkeypatch.setattr(fcntl, fcntl.flock.__name__, refuse_flock)
+
+    with update_cache() as cache:
+        cache.project_states["mila"] = ProjectStateOnCluster(uv_version="0.9.0")
+
+    assert read_cache().project_states == {"mila": ProjectStateOnCluster(uv_version="0.9.0")}
 
 
 def _make_job(job_id: int) -> Job:

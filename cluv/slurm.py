@@ -11,7 +11,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from cluv.remote import Remote, run
+from cluv.remote import Remote, control_socket_is_running, run
 
 FAILED_JOB_STATES = [
     "BOOT_FAIL",
@@ -100,9 +100,15 @@ def parse_slurm_time(time: str) -> timedelta:
 
 
 async def get_job_states_with_sacct(remote: Remote | None, jobs: list[int]) -> list[str]:
-    """Run sacct on the given job id(s) and return the output as a list of lines."""
+    """Run sacct on the given job id(s) and return the output as a list of lines.
+
+    Raises a `ConnectionError` if the SSH connection to the remote dropped, rather than trying to
+    reconnect (which would fail anyway because of 2FA).
+    """
     if not jobs:
         return []
+    if remote and not await control_socket_is_running(remote.hostname):
+        raise ConnectionError(f"The SSH connection to {remote.hostname} was lost.")
     jobs_str = ",".join(str(job) for job in jobs)
     sacct_command = f"bash --login -c 'sacct -j {jobs_str} --format=JobID,State --parsable2 --noheader --allocations'"
     if remote:

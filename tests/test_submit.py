@@ -1795,6 +1795,10 @@ async def test_submit_first_considers_current_cluster(
 
         parts = full_command.split()
         print(f"Running command: {full_command}")
+        if "-O check" in full_command:  # the SSH connection is up.
+            return subprocess.CompletedProcess(
+                program_and_args, returncode=0, stdout="", stderr="Master running (pid=1)"
+            )
         # `sbatch` resolves env vars in the cluster's results_path through a login shell before
         # putting it in `--output` (see `get_sbatch_command` for why it can't be left to the
         # shell that runs sbatch).
@@ -1934,3 +1938,38 @@ async def test_wait_for_jobs_to_cancel_gives_up_after_timeout(
     output = cap.get()
     assert "Could not confirm that these jobs were cancelled" in output
     assert "scancel 1234" in output
+
+
+async def test_wait_for_jobs_to_cancel_stops_waiting_when_connection_drops(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """If `sacct` fails (e.g. the SSH connection dropped), stop waiting on that cluster and warn."""
+    job = cluv.cache.Job(
+        cluster="killarney",
+        remote=None,
+        job_script=Path("scripts/job.sh"),
+        sbatch_args={},
+        program_args=[],
+        sbatch_command="sbatch ...",
+        n_chunks=None,
+        git_commit="deadbeef",
+        job_id=1234,
+        submitted_at=datetime.datetime(2026, 1, 1),
+    )
+    row = SubmissionProgress(job=job, log_path=tmp_path / "log.txt", state="PENDING")
+    calls = 0
+
+    async def _failing_sacct(_remote, job_ids):
+        nonlocal calls
+        calls += 1
+        raise ConnectionError("The SSH connection to killarney was lost.")
+
+    monkeypatch.setattr(cluv.cli.submit, "run_scancel", unittest.mock.AsyncMock())
+    monkeypatch.setattr(cluv.cli.submit, "get_job_states_with_sacct", _failing_sacct)
+
+    with console.capture() as cap:
+        await asyncio.wait_for(wait_for_jobs_to_cancel([row], {"killarney": None}), timeout=5)
+
+    assert calls == 1
+    assert row.state == "UNKNOWN"
+    assert "scancel 1234" in cap.get()

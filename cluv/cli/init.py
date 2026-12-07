@@ -10,7 +10,6 @@ import questionary
 
 from cluv.cli.init_utils.cluster_checks import Status, check_clusters, has_ssh_entry
 from cluv.cli.init_utils.template import (
-    MILA_CLUSTER,
     MILA_CLUSTERS,
     PACKAGE_ROOT,
     REPO_ROOT,
@@ -226,11 +225,11 @@ def default_answers(template: str, project_name: str) -> InitAnswers:
 
     The clusters are those with a `Host` entry in ~/.ssh/config, since cluv connects to a cluster
     with `ssh <cluster>`. When none of the clusters has an entry, all the clusters are kept. The
-    user is assumed to have access to the Mila cluster when it is one of these clusters.
+    user is assumed to have access to the Mila cluster when one of these clusters is run by Mila.
     """
     all_clusters = get_cluster_names(template)
     clusters = [cluster for cluster in all_clusters if has_ssh_entry(cluster)] or all_clusters
-    mila_access = MILA_CLUSTER in clusters
+    mila_access = any(cluster in MILA_CLUSTERS for cluster in clusters)
     return InitAnswers(
         clusters=clusters,
         results_path=f"$SCRATCH/logs/{project_name}",
@@ -267,12 +266,8 @@ def ask_questions(
     ).unsafe_ask()
 
     def selected_by_default(cluster: str) -> bool:
-        if cluster == MILA_CLUSTER:
-            return answers.mila_access
         if cluster in MILA_CLUSTERS:
-            # Not every Mila member has access to the other Mila clusters (e.g. Lynx), so these
-            # also need a `Host` entry in ~/.ssh/config to be selected by default.
-            return answers.mila_access and cluster in defaults.clusters
+            return answers.mila_access
         return cluster in defaults.clusters
 
     answers.clusters = questionary.checkbox(

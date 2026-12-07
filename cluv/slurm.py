@@ -5,6 +5,7 @@ All functions are free of I/O and can be unit-tested against fixture strings.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import shlex
 from collections import defaultdict
@@ -99,11 +100,16 @@ def parse_slurm_time(time: str) -> timedelta:
     return timedelta(days=days, hours=hours, minutes=minutes, seconds=seconds)
 
 
+SACCT_TIMEOUT_SECONDS = 60
+"""How long to wait for `sacct` before assuming the SSH connection is silently dead."""
+
+
 async def get_job_states_with_sacct(remote: Remote | None, jobs: list[int]) -> list[str]:
     """Run sacct on the given job id(s) and return the output as a list of lines.
 
-    Raises a `ConnectionError` if the SSH connection to the remote dropped, rather than trying to
-    reconnect (which would fail anyway because of 2FA).
+    Raises a `ConnectionError` if the SSH connection to the remote dropped (or if `sacct` hangs for
+    `SACCT_TIMEOUT_SECONDS`, e.g. a dead connection that ssh hasn't noticed yet), rather than trying
+    to reconnect (which would fail anyway because of 2FA).
     """
     if not jobs:
         return []
@@ -112,7 +118,14 @@ async def get_job_states_with_sacct(remote: Remote | None, jobs: list[int]) -> l
     jobs_str = ",".join(str(job) for job in jobs)
     sacct_command = f"bash --login -c 'sacct -j {jobs_str} --format=JobID,State --parsable2 --noheader --allocations'"
     if remote:
-        output = await remote.get_output(sacct_command, hide=True)
+        try:
+            output = await asyncio.wait_for(
+                remote.get_output(sacct_command, hide=True), SACCT_TIMEOUT_SECONDS
+            )
+        except asyncio.TimeoutError:
+            raise ConnectionError(
+                f"`sacct` on {remote.hostname} didn't respond within {SACCT_TIMEOUT_SECONDS}s."
+            ) from None
     else:
         result = await run(tuple(shlex.split(sacct_command)), hide=True)
         output = result.stdout.strip()

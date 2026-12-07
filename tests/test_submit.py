@@ -1973,3 +1973,20 @@ async def test_wait_for_jobs_to_cancel_stops_waiting_when_connection_drops(
     assert calls == 1
     assert row.state == "UNKNOWN"
     assert "scancel 1234" in cap.get()
+
+
+async def test_get_job_states_with_sacct_times_out_on_hung_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A connection that is dead but not noticed by ssh makes `sacct` hang: treat it as lost."""
+    remote = Remote("killarney")
+
+    async def _hang(*args, **kwargs):
+        await asyncio.sleep(100)
+
+    monkeypatch.setattr(cluv.slurm, "control_socket_is_running", mock.AsyncMock(return_value=True))
+    monkeypatch.setattr(cluv.slurm, "SACCT_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(Remote, "get_output", _hang)
+
+    with pytest.raises(ConnectionError, match="didn't respond"):
+        await cluv.slurm.get_job_states_with_sacct(remote, [1234])

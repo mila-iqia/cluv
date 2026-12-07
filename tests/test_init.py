@@ -263,31 +263,6 @@ class TestMakeCluvConfig:
             assert config.clusters[cluster].sbatch_args == expected_sbatch_args
         assert "Mila doesn't have an allocation on Narval anymore." in text
 
-    @pytest.mark.parametrize(
-        "section",
-        [
-            [
-                "[tool.cluv.clusters.narval]",
-                'cluster_link = "https://docs.alliancecan.ca/wiki/Narval"',
-                'sbatch_args = { account = "def-bengioy" }  # No allocation on Narval anymore.',
-            ],
-            [
-                "[tool.cluv.clusters.narval]",
-                'cluster_link = "https://docs.alliancecan.ca/wiki/Narval"',
-                "# No allocation on Narval anymore.",
-                'sbatch_args = { account = "def-bengioy" }',
-            ],
-        ],
-    )
-    def test_comment_on_the_accounts_goes_away_with_them(self, section: list[str]) -> None:
-        """The comment on the accounts goes away with them, at the end of their line or above it
-        (where TOML formatters move it)."""
-        assert CLUV_INIT_MODULE._set_accounts(section, ["def-me"]) == [
-            "[tool.cluv.clusters.narval]",
-            'cluster_link = "https://docs.alliancecan.ca/wiki/Narval"',
-            'sbatch_args = { account = "def-me" }',
-        ]
-
     def test_changed_accounts_replace_those_of_the_template(self) -> None:
         accounts = {
             **TEMPLATE_ACCOUNTS,

@@ -376,10 +376,14 @@ def _gpu_bar(idle: int, total: int, width: int = 10) -> Text:
     return Text(f"{bar_str} {idle:>4}/{total}", style=colour)
 
 
-def _gpu_bars(gpu_stats: dict[str, tuple[int, int]], name_width: int) -> Text:
+def _gpu_bars(gpu_stats: dict[str, tuple[int, int]]) -> Text:
     """Return one free-GPU bar per model, stacked vertically and labelled."""
     if not gpu_stats:
         return Text("N/A", style="dim")
+
+    # The names are padded to the longest name of this cluster only, so that the bars of a
+    # cluster don't move when a cluster with longer GPU names answers later.
+    name_width = max(len(model) for model in gpu_stats)
 
     bars = Text()
     for i, (model, (idle, total)) in enumerate(gpu_stats.items()):
@@ -412,13 +416,12 @@ def _build_cluster_table(
         expand=True,
     )
 
-    table.add_column("Cluster", style="bold")
-    table.add_column("Available GPUs (by type)", justify="left")
-    table.add_column("My jobs", justify="left")
-    table.add_column("Storage used", justify="left")
-
-    answered = [c for c in data.values() if c is not None]
-    max_gpu_name_width = max((len(model) for c in answered for model in c.gpu_stats), default=0)
+    # Each column gets a fixed share of the width, whatever is in it, so that the columns
+    # don't move while the clusters answer one after the other.
+    table.add_column("Cluster", style="bold", ratio=2)
+    table.add_column("Available GPUs (by type)", justify="left", ratio=5)
+    table.add_column("My jobs", justify="left", ratio=2)
+    table.add_column("Storage used", justify="left", ratio=4)
 
     for name, c in data.items():
         if c is None:
@@ -453,7 +456,7 @@ def _build_cluster_table(
 
         table.add_row(
             cluster_status,
-            _gpu_bars(c.gpu_stats, max_gpu_name_width) if c.online else "-",
+            _gpu_bars(c.gpu_stats) if c.online else "-",
             my_jobs if c.online else "-",
             home_bar + "\n" + scratch_bar if c.online else "-",
         )
@@ -539,13 +542,15 @@ def _build_cluv_jobs_table(
         expand=True,
     )
 
-    table.add_column("Cluster", style="bold magenta")
-    table.add_column("Job ID", style="bold magenta")
-    table.add_column("Branch (commit)")
-    table.add_column("Submitted at")
-    table.add_column("Job status")
-    table.add_column("Waiting time")
-    table.add_column("Elapsed time")
+    # Each column gets a fixed share of the width, whatever is in it, so that the columns
+    # don't move while the clusters answer one after the other.
+    table.add_column("Cluster", style="bold magenta", ratio=3)
+    table.add_column("Job ID", style="bold magenta", ratio=3)
+    table.add_column("Branch (commit)", ratio=6)
+    table.add_column("Submitted at", ratio=3)
+    table.add_column("Job status", ratio=4)
+    table.add_column("Waiting time", ratio=2)
+    table.add_column("Elapsed time", ratio=2)
 
     for job in jobs:
         info = live_info.get(job.job_id)

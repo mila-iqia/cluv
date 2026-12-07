@@ -365,7 +365,10 @@ async def run_uv_sync(
     # as a single `bash --login -c '...'` command sent directly over SSH, with no intermediate shell
     # hop, so a value containing e.g. `$SCRATCH` is expanded correctly by this same login shell -
     # quoting it would instead pass the literal, unexpanded string through.
-    env_prefix = f"UV_CACHE_DIR={uv_cache_dir} " if uv_cache_dir else ""
+    max_jobs = 1 if remote.hostname in {"mila", "tamia"} else 6
+    env_prefix = f"MAX_JOBS={max_jobs} "
+    if uv_cache_dir:
+        env_prefix += f"UV_CACHE_DIR={uv_cache_dir} "
     # --reinstall: without a custom UV_CACHE_DIR, this `uv sync` also builds the venv the login node
     # itself would use, so a plain `uv sync` is enough - it downloads (and thereby caches) whatever
     # the venv doesn't already have. With a custom UV_CACHE_DIR, though, the *job* builds its own

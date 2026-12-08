@@ -7,8 +7,8 @@
 #   cluv submit <cluster> --gpus-per-node=1 --time=2:00:00 -- python main.py
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
-#SBATCH --cpus-per-task=1
-#SBATCH --mem=4G
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=32G
 #SBATCH --time=0:15:00
 
 # Clone the project at the submitted commit and run the command (see scripts/run.sh).

@@ -92,5 +92,6 @@ runs from the project folder and prints a warning.
 !!! note
     The `uv sync` in `$SLURM_TMPDIR` needs either internet access on the compute nodes or a warm uv
     cache. The `cluv sync` that runs before every `cluv submit` already warms that cache.
+    It runs with `--locked`, so commit your `uv.lock`.
     Results should go to `results_path` (see `cluv.job.get_results_path()`), not inside
     the project, since the clone in `$SLURM_TMPDIR` is deleted at the end of the job.

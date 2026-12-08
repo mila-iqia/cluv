@@ -32,6 +32,7 @@ echo "Command:    uv run $*"
 # `cluv submit` runs `sbatch --chdir=<project_dir>`, so the job starts in the project folder.
 project_dir=$(pwd)
 if [ -n "${GIT_COMMIT:-}" ]; then
+    : "${SLURM_TMPDIR:?is not set on this cluster: cannot clone the project on the nodes}"
     # The project can be a subfolder of the git repo (a uv workspace member for example).
     # The commands below run on each node with `srun`, which passes them the exported variables.
     # They are in single quotes, so that each node expands the variables itself ($SLURM_TMPDIR is
@@ -45,7 +46,7 @@ if [ -n "${GIT_COMMIT:-}" ]; then
     # $SLURM_TMPDIR, so uv can't hardlink from it and copies the packages instead.
     # The submodules are cloned from their copies in the project folder (checked out by
     # `cluv sync`), since the compute nodes of most clusters have no internet access.
-    srun --ntasks-per-node=1 --ntasks="$SLURM_JOB_NUM_NODES" bash -ec '
+    srun --ntasks-per-node=1 --ntasks="$SLURM_JOB_NUM_NODES" bash -euc '
         git clone --quiet "$REPO_ROOT" "$SLURM_TMPDIR/$REPO_NAME"
         cd "$SLURM_TMPDIR/$REPO_NAME"
         git checkout --quiet --detach "$GIT_COMMIT"
@@ -57,7 +58,9 @@ if [ -n "${GIT_COMMIT:-}" ]; then
             git -c protocol.file.allow=always submodule update --quiet --init --recursive
         fi
         cd "$PROJECT_IN_REPO"
-        UV_LINK_MODE=copy uv sync'
+        start=$SECONDS
+        UV_LINK_MODE=copy uv sync --locked
+        echo "$(hostname): virtual environment ready in $((SECONDS - start))s"'
     # One `uv run` per Slurm task, from the clone. The command is passed as arguments ("$@") to
     # keep its quoting.
     srun bash -c 'cd "$SLURM_TMPDIR/$REPO_NAME/$PROJECT_IN_REPO" && exec uv run "$@"' _ "$@"

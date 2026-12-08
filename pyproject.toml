@@ -184,7 +184,7 @@ cluster_link = "https://docs.alliancecan.ca/wiki/Trillium"
 sbatch_args = { account = "rrg-bengioy-ad" }
 # Trillium allocates whole nodes and rejects `--mem`, which the default job script asks for.
 job_script_path = "scripts/job_trillium.sh"
-# $HOME is read-only on the compute nodes, so uv's cache goes on $SCRATCH.
+# $HOME isn't available on the compute nodes (see below), so uv's cache goes on $SCRATCH.
 env = { UV_CACHE_DIR = "$SCRATCH/.cache/uv" }
 # $HOME isn't mounted on Trillium's compute nodes, so a job submitted from the default $HOME
 # location is rejected ("Job output requested to be written to a filesystem not available on

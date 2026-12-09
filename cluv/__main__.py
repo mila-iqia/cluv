@@ -177,8 +177,9 @@ def main(argv: list[str] | None = None) -> None:
             logger.error("No standard error.")
         sys.exit(err.returncode)
 
-    if subcommand == "submit" and result is None:
+    if subcommand == "submit" and result is None and not args_dict.get("test_only"):
         # `submit` returns None when every submission failed, e.g. in a `first` race (#257).
+        # With `--test-only` nothing is submitted, so None doesn't mean failure.
         sys.exit(1)
 
 

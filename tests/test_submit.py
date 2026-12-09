@@ -835,6 +835,7 @@ class TestSubmitCliParsing:
                 "sync_datasets": True,
                 "fetch_results": True,
                 "parsable": False,
+                "test_only": False,
             }
         )
 
@@ -870,6 +871,7 @@ class TestSubmitCliParsing:
                 "sync_datasets": True,
                 "fetch_results": True,
                 "parsable": False,
+                "test_only": False,
             }
         )
 
@@ -892,6 +894,7 @@ class TestSubmitCliParsing:
                 "sync_datasets": True,
                 "fetch_results": True,
                 "parsable": False,
+                "test_only": False,
             }
         )
 
@@ -919,6 +922,7 @@ class TestSubmitCliParsing:
                 "sync_datasets": True,
                 "fetch_results": True,
                 "parsable": False,
+                "test_only": False,
             }
         )
 
@@ -941,6 +945,7 @@ class TestSubmitCliParsing:
                 "sync_datasets": True,
                 "fetch_results": True,
                 "parsable": True,
+                "test_only": False,
             }
         )
 
@@ -968,6 +973,7 @@ class TestSubmitCliParsing:
                 "sync_datasets": True,
                 "fetch_results": True,
                 "parsable": False,
+                "test_only": False,
             }
         )
 
@@ -994,6 +1000,7 @@ class TestSubmitCliParsing:
                 "sync_datasets": True,
                 "fetch_results": True,
                 "parsable": False,
+                "test_only": False,
             }
         )
 
@@ -1934,3 +1941,25 @@ async def test_wait_for_jobs_to_cancel_gives_up_after_timeout(
     output = cap.get()
     assert "Could not confirm that these jobs were cancelled" in output
     assert "scancel 1234" in output
+
+
+class TestTestOnlyCliParsing:
+    def test_test_only_flag_is_forwarded_to_submit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            cluv_main, "submit", mock_submit := mock.AsyncMock(spec=cluv_main.submit)
+        )
+
+        cluv_main.main(["submit", "tamia", "job.sh", "--time=0:10:00", "--test-only", "--", "x"])
+
+        kwargs = mock_submit.call_args.kwargs
+        assert kwargs["test_only"] is True
+        assert kwargs["sbatch_args"] == ["--time=0:10:00"]
+        assert kwargs["program_args"] == ["x"]
+
+    def test_test_only_exits_zero(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """`submit` returns None with `--test-only`; that isn't the #257 "all failed" exit 1."""
+        monkeypatch.setattr(
+            cluv_main, "submit", mock.AsyncMock(spec=cluv_main.submit, return_value=None)
+        )
+
+        cluv_main.main(["submit", "tamia", "--test-only", "--", "x"])

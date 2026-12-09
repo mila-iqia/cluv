@@ -177,8 +177,9 @@ def main(argv: list[str] | None = None) -> None:
             logger.error("No standard error.")
         sys.exit(err.returncode)
 
-    if subcommand == "submit" and result is None:
+    if subcommand == "submit" and result is None and not args_dict.get("test_only"):
         # `submit` returns None when every submission failed, e.g. in a `first` race (#257).
+        # With `--test-only` nothing is submitted, so None doesn't mean failure.
         sys.exit(1)
 
 
@@ -262,6 +263,17 @@ def add_submit_args(subparsers: Subparsers):
         help=(
             "Output only the job ID (or '<cluster>:<job_id>' when cluster is 'first'), "
             "for programmatic use."
+        ),
+    )
+    submit_parser.add_argument(
+        "--test-only",
+        dest="test_only",
+        action="store_true",
+        help=(
+            "Don't submit anything: run `sbatch --test-only` for every job configuration that "
+            "would be submitted (each cluster, allocation and --vram GPU type) and show when "
+            "Slurm estimates each would start, or why it is rejected. Nothing is synced or "
+            "committed: the job script is sent to sbatch on stdin."
         ),
     )
     submit_parser.add_argument(

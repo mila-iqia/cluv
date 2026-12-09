@@ -133,8 +133,9 @@ my_project/
 ├── logs -> $SCRATCH/logs/<project_name>   # symlink to cluster logs at `results_path`
 ├── pyproject.toml        # includes [tool.cluv] config
 ├── scripts/
-│   ├── job.sh            # Slurm job script template
-│   └── safe_job.sh       # Slurm job script template (copies .venv and prior results)
+│   ├── job.sh            # default Slurm job script (resources for most clusters)
+│   ├── job_<cluster>.sh  # job scripts of the clusters that allocate whole nodes
+│   └── run.sh            # shared body: runs the submitted commit from $SLURM_TMPDIR
 └── src/
     └── my_project/
         └── __init__.py
@@ -188,7 +189,7 @@ Optionally also pushes/pulls datasets, see the ["Syncing datasets across cluster
 
 **Usage**
 ```console
-cluv sync [clusters] [--sync-datasets | --no-sync-datasets]
+cluv sync [clusters] [--sync-datasets | --no-sync-datasets] [--fetch-results | --no-fetch-results]
 ```
 
 **Arguments**
@@ -202,6 +203,10 @@ cluv sync [clusters] [--sync-datasets | --no-sync-datasets]
 `--sync-datasets`, `--no-sync-datasets`
 :   Push/pull datasets from `data_source` to each cluster as part of the sync.
     Requires `data_source` to be set in the config. Enabled by default.
+
+`--fetch-results`, `--no-fetch-results`
+:   Fetch each cluster's results back to this machine. Enabled by default. Use
+    `--no-fetch-results` when the results are large or slow to read.
 
 ---
 

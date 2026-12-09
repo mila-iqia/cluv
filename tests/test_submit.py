@@ -1990,3 +1990,33 @@ async def test_get_job_states_with_sacct_times_out_on_hung_connection(
 
     with pytest.raises(ConnectionError, match="didn't respond"):
         await cluv.slurm.get_job_states_with_sacct(remote, [1234])
+
+
+async def test_run_scancel_times_out_on_hung_connection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`scancel` on a dead-but-not-noticed connection must not hang forever."""
+    job = cluv.cache.Job(
+        cluster="killarney",
+        remote=Remote("killarney"),
+        job_script=Path("scripts/job.sh"),
+        sbatch_args={},
+        program_args=[],
+        sbatch_command="sbatch ...",
+        n_chunks=None,
+        git_commit="deadbeef",
+        job_id=1234,
+        submitted_at=datetime.datetime(2026, 1, 1),
+    )
+    row = SubmissionProgress(job=job, log_path=tmp_path / "log.txt", state="RUNNING")
+
+    async def _hang(*args, **kwargs):
+        await asyncio.sleep(100)
+
+    monkeypatch.setattr(
+        cluv.cli.submit, "control_socket_is_running", mock.AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(cluv.cli.submit, "SCANCEL_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(Remote, "get_output", _hang)
+
+    await asyncio.wait_for(cluv.cli.submit.run_scancel([row]), timeout=5)

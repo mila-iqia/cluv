@@ -253,7 +253,17 @@ async def submit(
                 fetch_results=fetch_results,
             )
             if winning_job is None:
-                console.log("All job submissions have failed! Exiting.")
+                if any(
+                    job.state == "UNKNOWN"
+                    for jobs in cluster_to_job_submissions.values()
+                    for job in jobs
+                ):
+                    console.log(
+                        "Lost contact with the cluster(s) of every submitted job: they may still"
+                        " be queued or running. See the warnings above. Exiting."
+                    )
+                else:
+                    console.log("All job submissions have failed! Exiting.")
                 return None
 
             for cluster_jobs in cluster_to_job_submissions.values():
@@ -372,6 +382,8 @@ async def wait_for_first_running_job(
                 return started_jobs[0]
 
             if submitted_everywhere:
+                if lost_clusters and not queued_jobs:
+                    return None  # `submit` reports it, pointing to the warnings above.
                 if all(j.state.startswith(tuple(FAILED_JOB_STATES)) for j in queued_jobs):
                     console.print(
                         f"Submitted {len(all_submissions)} jobs but none succeeded!", style="red"
@@ -416,9 +428,9 @@ async def update_job_states_with_sacct(
 def warn_jobs_may_be_left_running(jobs: list[SubmissionProgress[Job]], err: Exception) -> None:
     cluster = jobs[0].cluster
     console.print(
-        f"WARNING: lost contact with cluster {cluster} ({err}). Cluv will NOT try to reconnect.\n"
-        f"The following job(s) may still be scheduled or running on {cluster} and CAN NOT be"
-        " cancelled by cluv. Cancel them manually once you are connected again:",
+        f"WARNING: cluv can't check the jobs on {cluster} anymore ({err}), so it stops"
+        f" following them.\nThese jobs may still be queued or running on {cluster}. Once the"
+        " cluster responds again, check them and cancel them if needed:",
         style="bold white on red",
     )
     for job in jobs:
@@ -456,13 +468,20 @@ async def wait_for_jobs_to_cancel(
             while not all(is_done(job) for job in job_submissions):
                 # Only cancel the jobs that aren't done yet: `scancel` errors out on finished jobs.
                 await run_scancel([job for job in job_submissions if not is_done(job)])
-                for cluster, cluster_jobs in cluster_to_job_submissions.items():
-                    if cluster in lost_clusters:
-                        continue
-                    if not await update_job_states_with_sacct(
-                        cluster_to_remote[cluster], cluster_jobs
-                    ):
-                        lost_clusters.add(cluster)
+                polled = [
+                    (cluster, cluster_jobs)
+                    for cluster, cluster_jobs in cluster_to_job_submissions.items()
+                    if cluster not in lost_clusters
+                ]
+                results = await asyncio.gather(
+                    *(
+                        update_job_states_with_sacct(cluster_to_remote[cluster], cluster_jobs)
+                        for cluster, cluster_jobs in polled
+                    )
+                )
+                lost_clusters.update(
+                    cluster for (cluster, _), ok in zip(polled, results) if not ok
+                )
 
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, max_wait_time_seconds)
@@ -488,6 +507,10 @@ async def wait_for_jobs_to_cancel(
         )
 
 
+SCANCEL_TIMEOUT_SECONDS = 60
+"""How long to wait for `scancel` before assuming the SSH connection is silently dead."""
+
+
 async def run_scancel(jobs: list[SubmissionProgress]) -> None:
     """Cancel the (already-submitted) jobs behind `rows`, grouped by remote."""
     if not jobs:
@@ -505,12 +528,14 @@ async def run_scancel(jobs: list[SubmissionProgress]) -> None:
             if remote is not None:
                 if not await control_socket_is_running(remote.hostname):
                     raise ConnectionError(f"The SSH connection to {remote.hostname} was lost.")
-                await remote.get_output(scancel_command, hide=True)
+                await asyncio.wait_for(
+                    remote.get_output(scancel_command, hide=True), SCANCEL_TIMEOUT_SECONDS
+                )
             else:
                 await run(tuple(shlex.split(scancel_command)), hide=True)
         except Exception as err:
             logger.warning(
-                f"Could not cancel job(s) {job_ids} on {cluster_rows[0].cluster}: {err}"
+                f"Could not cancel job(s) {job_ids} on {cluster_rows[0].cluster}: {err or type(err).__name__}"
             )
 
     await asyncio.gather(

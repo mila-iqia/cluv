@@ -168,13 +168,16 @@ def main(argv: list[str] | None = None) -> None:
     if subcommand == "status" and quiet:
         console.print("Warning: --quiet has no effect with the 'status' command.", style="yellow")
         quiet = False
+    if subcommand == "init":
+        # `cluv init --quiet` doesn't ask any question: it uses the default answers.
+        args_dict["quiet"] = quiet
     console.quiet = quiet
 
     try:
         if inspect.iscoroutinefunction(function):
-            asyncio.run(function(**args_dict))
+            result = asyncio.run(function(**args_dict))
         else:
-            function(**args_dict)
+            result = function(**args_dict)
     except subprocess.CalledProcessError as err:
         logger.error(f"Command '{err.cmd}' failed with exit code {err.returncode}:")
         if err.output:
@@ -186,6 +189,10 @@ def main(argv: list[str] | None = None) -> None:
         else:
             logger.error("No standard error.")
         sys.exit(err.returncode)
+
+    if subcommand == "submit" and result is None:
+        # `submit` returns None when every submission failed, e.g. in a `first` race (#257).
+        sys.exit(1)
 
 
 def add_submit_args(subparsers: Subparsers):
@@ -355,6 +362,16 @@ def add_sync_args(subparsers: Subparsers):
         default=True,
         help="Push datasets from data_source to each cluster. Requires data_source in config.",
     )
+    sync_parser.add_argument(
+        "--fetch-results",
+        dest="fetch_results",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Fetch each cluster's results back to this machine. Use --no-fetch-results "
+            "when the results are large or slow to read."
+        ),
+    )
     _add_extras_args(sync_parser)
     # TODO: Try to add a 'remainder' arg to pass extra args to `uv sync` on the remote cluster, but it seems to be a bit tricky.
     # sync_parser.add_argument(
@@ -426,6 +443,11 @@ def add_init_args(subparsers: Subparsers):
     init_parser = subparsers.add_parser(
         "init",
         help="Initialize the current project across clusters.",
+        description=(
+            "Initialize the current project across clusters. Asks a few questions to write the "
+            "cluv config. With -q/--quiet, or when stdin isn't a terminal, no question is asked "
+            "and the default answers are used."
+        ),
         formatter_class=rich_argparse.RichHelpFormatter,
     )
     init_parser.add_argument(

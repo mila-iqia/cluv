@@ -31,7 +31,7 @@ from cluv.cli.sync import (
 from cluv.config import ClusterConfig, find_pyproject, get_cluv_config
 from cluv.remote import Remote, command_log_files, run
 from cluv.sbatch_args import SbatchArgs, sbatch_args_from_list, sbatch_args_to_list
-from cluv.slurm import FAILED_JOB_STATES, get_job_states_with_sacct
+from cluv.slurm import FAILED_JOB_STATES, TERMINAL_JOB_STATES, get_job_states_with_sacct
 from cluv.utils import console, gather_dict, group_by_cluster, set_context
 
 logger = logging.getLogger(__name__)
@@ -239,9 +239,8 @@ async def submit(
             )
 
     if not _skip_sync:
-        remotes = [r for r in cluster_to_remote.values() if r]
         with logging_commands_to(all_log_paths):
-            await sync_common_part(remotes, sync_datasets=sync_datasets)
+            await sync_common_part(cluster_to_remote, sync_datasets=sync_datasets)
 
     found_running_job = asyncio.Event()
 
@@ -301,7 +300,8 @@ async def submit(
     else:
         console.print(
             f"Successfully submitted job {job.job_id} on cluster {job.cluster}.\n"
-            f"Use `ssh {job.cluster} sacct -j {job.job_id}` to view its status, and `cluv sync"
+            f"Use `ssh {job.cluster} \"bash --login -c 'sacct -j {job.job_id}'\"` to view its"
+            f" status, and `cluv sync"
             f" {job.cluster}` to fetch results once it is complete.",
             style="green",
         )
@@ -413,8 +413,13 @@ async def wait_for_jobs_to_cancel(
     cluster_to_remote: dict[str, Remote | None],
     max_wait_time_seconds: int = 60,
     initial_delay: int = 1,
+    timeout_seconds: float = 300,
 ) -> None:
-    """Cancel every (already-submitted) job in `rows`, and wait until they're all done."""
+    """Cancel every (already-submitted) job in `rows`, and wait until they're all done.
+
+    Gives up after `timeout_seconds` (e.g. if `scancel` keeps failing on a cluster), warning
+    about the jobs that might still be alive instead of hanging forever.
+    """
     cluster_to_job_submissions = group_by_cluster(job_submissions)
 
     assert all(job.job_id is not None for job in job_submissions)
@@ -424,30 +429,46 @@ async def wait_for_jobs_to_cancel(
     }
     delay = initial_delay
 
-    while not all(
-        job.state.startswith(("CANCELLED", "COMPLETED", "FAILED")) for job in job_submissions
-    ):
-        for job in job_submissions:
-            try:
-                await run_scancel([job])
-            except Exception as err:
-                logging.debug(f"Error running scancel for job {job.job_id}: {err}")
-        job_states = await gather_dict(
-            {
-                cluster: get_job_states_with_sacct(cluster_to_remote[cluster], cluster_job_ids)
-                for cluster, cluster_job_ids in cluster_to_job_ids.items()
-            }
-        )
-        for cluster, cluster_jobs in cluster_to_job_submissions.items():
-            for job, state in zip(cluster_jobs, job_states[cluster]):
-                job.state = state.strip().split()[0]  # keep only the first word of the state.
+    def is_done(job: SubmissionProgress[Job]) -> bool:
+        return job.state.startswith(tuple(TERMINAL_JOB_STATES))
 
-        await asyncio.sleep(delay)
-        delay = min(delay * 2, max_wait_time_seconds)
+    try:
+        async with asyncio.timeout(timeout_seconds):
+            while not all(is_done(job) for job in job_submissions):
+                # Only cancel the jobs that aren't done yet: `scancel` errors out on finished jobs.
+                await run_scancel([job for job in job_submissions if not is_done(job)])
+                job_states = await gather_dict(
+                    {
+                        cluster: get_job_states_with_sacct(
+                            cluster_to_remote[cluster], cluster_job_ids
+                        )
+                        for cluster, cluster_job_ids in cluster_to_job_ids.items()
+                    }
+                )
+                for cluster, cluster_jobs in cluster_to_job_submissions.items():
+                    for job, state in zip(cluster_jobs, job_states[cluster]):
+                        job.state = state.strip().split()[0]  # keep only the first word.
+
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, max_wait_time_seconds)
+    except TimeoutError:
+        console.print(
+            f"Could not confirm that these jobs were cancelled after {timeout_seconds:g}s."
+            " Check on them and cancel them manually if needed:",
+            style="yellow",
+        )
+        for job in job_submissions:
+            if not is_done(job):
+                console.print(
+                    f"  job {job.job_id} on {job.cluster} (last state: {job.state}): "
+                    f"ssh {job.cluster} \"bash --login -c 'scancel {job.job_id}'\"",
+                    style="yellow",
+                )
+        return
     console.log(f"Cancelled {len(job_submissions)} job submission(s).")
     for job_submission in job_submissions:
         console.log(
-            f"Job {job_submission.job_id} on custer {job_submission.cluster} that was in state: {job_submission.state}"
+            f"Job {job_submission.job_id} on cluster {job_submission.cluster} that was in state: {job_submission.state}"
         )
 
 
@@ -462,11 +483,17 @@ async def run_scancel(jobs: list[SubmissionProgress]) -> None:
 
     async def cancel(remote: Remote | None, cluster_rows: list[SubmissionProgress]) -> None:
         job_ids = [job.job_id for job in cluster_rows if job.job_id is not None]
-        scancel_command = f"scancel {' '.join(map(str, job_ids))}"
-        if remote is not None:
-            await remote.get_output(scancel_command, hide=True)
-        else:
-            await run(tuple(shlex.split(scancel_command)), hide=True)
+        # Slurm is only on the PATH of a login shell on some clusters.
+        scancel_command = f"bash --login -c 'scancel {' '.join(map(str, job_ids))}'"
+        try:
+            if remote is not None:
+                await remote.get_output(scancel_command, hide=True)
+            else:
+                await run(tuple(shlex.split(scancel_command)), hide=True)
+        except Exception as err:
+            logger.warning(
+                f"Could not cancel job(s) {job_ids} on {cluster_rows[0].cluster}: {err}"
+            )
 
     await asyncio.gather(
         *(
@@ -1013,20 +1040,40 @@ def create_submit_commit(submit_command: str) -> None:
 def ensure_clean_git_state(autocommit: bool = False, submit_command: str | None = None) -> str:
     """
     Check git is clean locally and return the current commit hash.
+
+    Untracked files (that git doesn't ignore) don't block the submission, but a warning lists
+    them, because untracked files don't reach the clusters.
     """
     git_status = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True)
-    dirty_lines = [line for line in git_status.stdout.splitlines() if not line.startswith("??")]
+    lines = git_status.stdout.splitlines()
+    untracked = [line.removeprefix("?? ") for line in lines if line.startswith("??")]
+    if untracked:
+        console.print(
+            "Warning: these untracked files are not sent to the cluster:\n"
+            + "".join(f"  {path}\n" for path in untracked)
+            + "Commit the ones that the job needs, and add the others to `.gitignore` to hide "
+            "this warning.",
+            style="yellow",
+            markup=False,  # File names can contain brackets, which rich would read as markup.
+        )
+    dirty_lines = [line for line in lines if not line.startswith("??")]
     if dirty_lines:
         if autocommit:
             if submit_command is None:
                 raise ValueError("submit_command is required when autocommit=True")
             create_submit_commit(submit_command)
         elif not (os.environ.get("SKIP_CLEAN_GIT_CHECK", "0") == "1"):
-            console.print(
-                "Working directory is dirty. Please commit your changes before submitting, "
-                "or use `--autocommit` (`hydra.launcher.autocommit=True` when using Hydra).",
-                style="red",
+            message = (
+                "Working directory is dirty. Jobs run the committed code, without these changes:\n"
+                + "".join(f"  {line}\n" for line in dirty_lines)
+                + "Please commit these changes before submitting, or use `--autocommit` "
+                "(`hydra.launcher.autocommit=True` when using Hydra)."
             )
+            if console.quiet:
+                # `--quiet` and `--parsable` silence the console, but `sys.exit` still prints
+                # this message, on stderr.
+                sys.exit(message)
+            console.print(message, style="red", markup=False)  # File names can contain brackets.
             sys.exit(1)
 
     # In GitHub Actions PR jobs we can be on a detached merge commit that doesn't exist on

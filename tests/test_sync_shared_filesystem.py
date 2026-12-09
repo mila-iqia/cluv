@@ -161,12 +161,16 @@ async def test_sync_only_syncs_once_but_returns_every_remote(monkeypatch: pytest
         ),
     )
 
-    remotes = await sync_module.sync(["trillium", "trillium-gpu"], sync_datasets=False)
+    remotes = await sync_module.sync(
+        ["trillium", "trillium-gpu"], sync_datasets=False, fetch_results=False
+    )
 
     # Both clusters are returned (they're genuinely different Slurm targets)...
     assert {r.hostname for r in remotes} == {"trillium", "trillium-gpu"}
     # ...but the actual sync work only ran once, for the cluster that "wins" the shared group.
-    mock_sync_per_cluster_part.assert_awaited_once()
+    mock_sync_per_cluster_part.assert_awaited_once_with(
+        mock.ANY, sync_datasets=False, sync_results=False
+    )
     assert mock_sync_per_cluster_part.await_args.args[0].hostname == "trillium"
 
     # And every collaborator mocked to get there was actually exercised -- otherwise mocking it
@@ -175,7 +179,7 @@ async def test_sync_only_syncs_once_but_returns_every_remote(monkeypatch: pytest
     mock_login.assert_awaited_once_with(["trillium", "trillium-gpu"])
     mock_head_is_up_to_date.assert_awaited_once()
     mock_get_cluv_config.assert_called()
-    # `sync()` resolves `current_cluster()` once itself and once more inside
-    # `sync_common_part()` (each is independently self-contained); not exactly once, but exercised.
+    # `current_cluster()` is resolved in both `get_cluster_to_remote()` and `sync_common_part()`
+    # (each is independently self-contained); not exactly once, but exercised.
     mock_current_cluster.assert_called()
     mock_get_disabled_clusters.assert_called_once()

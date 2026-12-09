@@ -8,8 +8,9 @@ dynamic = ["version"]
 dependencies = [
     "milatools>=0.1.9",
     "platformdirs>=4.9.6",
-    "pydantic>=2.0",
+    "pydantic>=2.13",
     "pyyaml>=6.0.3",
+    "questionary>=2.1.1",
     "rich>=13.0",
     "rich-argparse>=1.7.2",
     "simple-parsing>=0.1.8",
@@ -139,46 +140,65 @@ env = { SCRATCH = "$HOME/scratch" }
 requeue = true
 
 ###  --------------   Clusters Config   --------------  ###
+# With more than one allocation on a cluster, list one account per allocation in the
+# `sbatch_args` of that cluster: `cluv submit <cluster>` then submits one job per allocation and
+# keeps the first one that starts, cancelling the others. For example:
+# sbatch_args = [{ account = "rrg-yourpi-ad" }, { account = "def-yourpi" }]
 
 [tool.cluv.clusters.mila]
+cluster_link = "https://docs.mila.quebec/technical_reference/clusters/mila/"
 # Overrides specific to the Mila cluster.
 env = { UV_OFFLINE = "0", WANDB_MODE = "online" }
 
 [tool.cluv.clusters.tamia]
+cluster_link = "https://docs.alliancecan.ca/wiki/TamIA"
+# TamIA allocates whole nodes, which the default job script doesn't ask for.
+job_script_path = "scripts/job_tamia.sh"
 
 [tool.cluv.clusters.killarney]
+cluster_link = "https://docs.alliancecan.ca/wiki/Killarney"
 # Killarney refuses to run jobs whose submission directory is under /home
 # ("Submitting jobs from directories residing in /home is not permitted"), so the project lives on
 # $SCRATCH there instead of the default $HOME location.
 project_dir = "$SCRATCH/repos/cluv"
 
 [tool.cluv.clusters.vulcan]
+cluster_link = "https://docs.alliancecan.ca/wiki/Vulcan"
 
 [tool.cluv.clusters.rorqual]
+cluster_link = "https://docs.alliancecan.ca/wiki/Rorqual"
 sbatch_args = { account = "rrg-bengioy-ad" }
-# With more than one allocation on a cluster, `cluv submit rorqual` submits one job per allocation
-# and keeps the first one that starts, cancelling the others:
-# sbatch_args = [{ account = "rrg-bengioy-ad" }, { account = "def-bengioy" }]
 
 [tool.cluv.clusters.fir]
+cluster_link = "https://docs.alliancecan.ca/wiki/Fir"
 env = { UV_OFFLINE = "0", WANDB_MODE = "online" }
 sbatch_args = { account = "rrg-bengioy-ad" }
 
 [tool.cluv.clusters.nibi]
+cluster_link = "https://docs.alliancecan.ca/wiki/Nibi"
 env = { UV_OFFLINE = "0", WANDB_MODE = "online" }
 sbatch_args = { account = "rrg-bengioy-ad" }
 
 [tool.cluv.clusters.trillium]
+cluster_link = "https://docs.alliancecan.ca/wiki/Trillium"
 sbatch_args = { account = "rrg-bengioy-ad" }
+# Trillium allocates whole nodes and rejects `--mem`, which the default job script asks for.
+job_script_path = "scripts/job_trillium.sh"
+# $HOME isn't available on the compute nodes (see below), so uv's cache goes on $SCRATCH.
+env = { UV_CACHE_DIR = "$SCRATCH/.cache/uv" }
 # $HOME isn't mounted on Trillium's compute nodes, so a job submitted from the default $HOME
 # location is rejected ("Job output requested to be written to a filesystem not available on
 # compute nodes"). Keep the project on $SCRATCH instead.
 project_dir = "$SCRATCH/repos/cluv"
 
 [tool.cluv.clusters.trillium-gpu]
+cluster_link = "https://docs.alliancecan.ca/wiki/Trillium"
 sbatch_args = { account = "rrg-bengioy-ad" }
+job_script_path = "scripts/job_trillium-gpu.sh"
+env = { UV_CACHE_DIR = "$SCRATCH/.cache/uv" }
 project_dir = "$SCRATCH/repos/cluv"
 
 [tool.cluv.clusters.narval]
+cluster_link = "https://docs.alliancecan.ca/wiki/Narval"
 # Mila doesn't have an allocation on Narval anymore.
 sbatch_args = { account = "def-bengioy" }

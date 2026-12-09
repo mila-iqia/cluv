@@ -54,7 +54,8 @@ Available for all commands.
     shows debug-level logs. Defaults to warning-level logs only.
 
 `-q`, `--quiet`
-:   Disable command output. Has no effect on `cluv status`.
+:   Disable command output. Has no effect on `cluv status`. With `cluv init`, also skips the
+    questions and uses the default answers.
 
 
 ---
@@ -67,8 +68,63 @@ If the project already have a `pyproject.toml` file, it will add a `[tool.cluv]`
 If not, it will create one with [`uv init`](https://docs.astral.sh/uv/reference/cli/#uv-init) and
 add a `[tool.cluv]` section.
 
-Also tries to add a `scripts/` directory with template job scripts and a `logs/` symlink to
-`$SCRATCH/logs/<project_name>`.
+To write the `[tool.cluv]` section, `cluv init` asks a few questions:
+
+- **Whether you have access to the Mila cluster.** If so, the Mila cluster is selected by default.
+- **The clusters to use.** The other clusters that have a `Host` entry in your `~/.ssh/config` are
+  selected by default. The clusters you don't select are also added to the config, commented out.
+  Each cluster in the config has a link to its documentation (`cluster_link`).
+- **Your Slurm accounts on the selected clusters**, except the Mila cluster, where jobs usually
+  don't need an account. One question covers the clusters of the same kind (DRAC or PAICE) with
+  the same pre-filled accounts. If you have access to the Mila cluster, the answers are pre-filled
+  with the accounts of Mila members, which you can change or complete. Narval then gets its own
+  question, since the accounts of Mila members are different on Narval.
+- **Where to put the job results and the project** on the clusters (`results_path` and
+  `project_dir`). The question about the project shows its default path: the same as on your
+  machine, relative to `$HOME`. Some clusters can't run jobs from `$HOME` (Killarney, Trillium):
+  there, the project goes in `$SCRATCH/repos/<repo-name>`, unless your answer is a path in
+  `$SCRATCH`. When you select these clusters, a note before the question says so.
+- **The datasets to copy to all the clusters**, if any (`data_source` and `datasets_path`).
+
+With `--quiet`, or when the input isn't a terminal, `cluv init` asks no question and uses the
+default answers.
+
+Also tries to add a `scripts/` directory with template job scripts and a `logs/` symlink to the
+`results_path` (`$SCRATCH/logs/<project_name>` by default), and checks that the job scripts of the
+config (`job_script_path`) exist.
+
+Finally, `cluv init` checks each cluster of the config, and shows the results in a frame for each
+cluster: ✔ for what works, ! for a warning and ✘ for a problem, with how to fix it. It checks that:
+
+- The cluster has an entry in your `~/.ssh/config`. If not, run
+  [`mila init`](troubleshooting.md#setting-up-ssh-access-to-all-clusters) to add it, or see the
+  `cluster_link` of the cluster to get access to it.
+- The SSH entry of the cluster has `ControlMaster`, `ControlPath` and `ControlPersist`. With these
+  options, the cluv commands use the connection that [`cluv login`](#cluv-login) opens, so you only
+  go through 2FA once. If not, `cluv init` shows the lines to add. `mila init` also adds them, for
+  the Mila, DRAC and PAICE clusters.
+- The cluster isn't disabled with [`cluv disable`](#cluv-disable).
+- cluv can connect to the cluster.
+- The cluster has
+  [SSH access to GitHub](troubleshooting.md#setting-up-ssh-access-to-github-from-the-clusters), to
+  clone your project.
+- You have a Slurm account on the cluster (without one, Slurm refuses your jobs), and the accounts
+  of the config are yours. When you have other accounts on the cluster, `cluv init` suggests a
+  `sbatch_args` line with all your accounts.
+- The folders of the project, of the results and of the datasets (`project_dir`, `results_path`
+  and `datasets_path`) exist on the cluster, or `cluv sync` can create them. The paths can't use
+  variables that the cluster doesn't define. On the cluster of the `data_source`, the datasets to
+  copy have to exist.
+
+The last four checks run on the cluster. If some clusters aren't connected yet, `cluv init` asks
+whether to connect to them now, with a 2FA prompt for each cluster, like
+[`cluv login`](#cluv-login). With `--quiet`, or when the input isn't a terminal, it only checks the
+clusters that are already connected. A cluster has 60 seconds to answer these checks. When a
+cluster doesn't answer in time, for example because one of its file systems is down, `cluv init`
+stops its checks and shows a warning.
+
+It also suggests the SSH options that keep idle connections open (`ServerAliveInterval`). Run
+`cluv init` again at any time to check your setup: it only adds what is missing.
 
 Default project structure after [`cluv init`](#cluv-init) (if the project didn't already exist):
 ```
@@ -125,6 +181,9 @@ This pushes local git commits, then on each remote cluster: clones the project (
 fetches and checks out the current commit, runs `uv sync`, and fetches back any new results
 via `rsync`.
 
+To reduce package compilation load on login nodes, the remote `uv sync` runs with `MAX_JOBS=1`
+on the `mila` and `tamia` SSH hosts and `MAX_JOBS=6` on all other hosts.
+
 Optionally also pushes/pulls datasets, see the ["Syncing datasets across clusters"](guides/syncing-datasets.md) guide.
 
 **Usage**
@@ -158,6 +217,11 @@ Enforces a clean git working tree, syncs the project to the target cluster (equi
 [`cluv sync`](#cluv-sync)), then runs `sbatch` on the remote, merging the global and per-cluster
 arguments from the config with the args from the command line.
 
+If tracked files have uncommitted changes, `cluv submit` lists them and exits with code 1. With
+`--quiet` or `--parsable`, the list still appears, on stderr. Untracked files (that `.gitignore`
+doesn't ignore) don't block the submission, but they don't reach the cluster: `cluv submit` lists
+them in a warning. Commit the ones that your job needs, and add the others to `.gitignore`.
+
 See the ["Configuring job submission"](guides/submit/config.md) guide for more information.
 
 **Usage**
@@ -173,6 +237,7 @@ cluv submit <cluster> [<job.sh>] [options] [sbatch-args...] [-- program-args...]
     others are automatically cancelled. The same happens when the target cluster has
     [more than one job configuration](guides/submit/config.md#multiple-job-configurations-on-the-same-cluster)
     configured: one job is submitted per configuration, and only the first one to start is kept.
+    If every submitted job fails, `cluv submit` exits with code 1.
 
 `job.sh`
 :   Path to the sbatch job script, relative to the project root. Defaults to the job script
@@ -185,6 +250,7 @@ cluv submit <cluster> [<job.sh>] [options] [sbatch-args...] [-- program-args...]
 
 `--autocommit`
 :   Automatically create a local commit with the tracked changes before submitting, instead of failing when the working tree is dirty.
+    Untracked files are not committed.
 
 `--chunking`
 :   Split the submitted job into an array of smaller consecutive jobs ("chunks"), based on the requested time.
@@ -275,6 +341,11 @@ enriched with live Slurm status, wait time, and elapsed time.
 
 Requires an active connection (see [`cluv login`](#cluv-login)) to fetch live data for a cluster;
 otherwise it is shown as disconnected.
+
+If a cluster does not answer within 60 seconds (for example during maintenance), `cluv status`
+shows it as `No answer`, does not wait for it a second time for the jobs table, and still shows
+the other clusters. It also prints what to try: `cluv disable <cluster> 1d` to skip the cluster
+for now, or `ssh -O exit <cluster>` followed by `cluv login <cluster>` to reset its connection.
 
 **Usage**
 ```console

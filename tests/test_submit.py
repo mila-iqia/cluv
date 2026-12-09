@@ -1,4 +1,5 @@
 import asyncio
+import datetime
 import importlib
 import shlex
 import shutil
@@ -20,6 +21,7 @@ import cluv.cli.submit_utils.vram
 import cluv.remote
 import cluv.slurm
 import cluv.utils
+from cluv.cli.init_utils import cluster_checks
 from cluv.cli.submit import (
     SubmissionProgress,
     add_cluv_sbatch_args,
@@ -35,6 +37,7 @@ from cluv.cli.submit import (
     submit,
     sync_and_submit_jobs_to_cluster,
     wait_for_first_running_job,
+    wait_for_jobs_to_cancel,
 )
 from cluv.cli.submit_utils.chunking import CHUNK_SIZE, apply_chunking
 from cluv.config import (
@@ -104,6 +107,10 @@ def project_dir(fake_home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.fixture
 def cluv_project_dir(project_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.chdir(project_dir)  # Set current working dir
+    # Pretend that no cluster is connected, so that `cluv init` doesn't run checks on the clusters.
+    monkeypatch.setattr(
+        cluster_checks, "control_socket_is_running", mock.AsyncMock(return_value=False)
+    )
 
     cluv.cli.init()
     return project_dir
@@ -1103,12 +1110,46 @@ class TestEnsureCleanGitState:
     def test_ensure_clean_git_state_exits_when_repo_dirty_without_autocommit(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        messages: list[tuple[str, dict]] = []
+        """The error lists the uncommitted changes, even when `--quiet` or `--parsable` silence
+        the console. Untracked files don't block the submission, so the error doesn't list them."""
         monkeypatch.setenv("SKIP_CLEAN_GIT_CHECK", "0")  # in case it is set in the dev test env.
+        monkeypatch.setattr(cluv.cli.submit.console, "quiet", True)
 
         def mock_subprocess_run(command: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
             assert kwargs.get("capture_output") is True
             assert kwargs.get("text") is True
+            if command == ["git", "status", "--porcelain"]:
+                return subprocess.CompletedProcess(
+                    command,
+                    0,
+                    stdout=" M cluv/cli/submit.py\nM  README.md\n?? notes.txt\n",
+                    stderr="",
+                )
+            raise AssertionError(f"Unexpected subprocess.run call: {command}")
+
+        monkeypatch.setattr(subprocess, "run", mock_subprocess_run)
+
+        with pytest.raises(SystemExit) as exc_info:
+            ensure_clean_git_state()
+
+        # `sys.exit` prints this message on stderr.
+        assert exc_info.value.code == (
+            "Working directory is dirty. Jobs run the committed code, without these changes:\n"
+            "   M cluv/cli/submit.py\n"
+            "  M  README.md\n"
+            "Please commit these changes before submitting, or use `--autocommit` "
+            "(`hydra.launcher.autocommit=True` when using Hydra)."
+        )
+
+    def test_ensure_clean_git_state_prints_the_error_in_red_without_quiet(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Without `--quiet` or `--parsable`, the error goes through the console, in red."""
+        messages: list[tuple[str, dict]] = []
+        monkeypatch.setenv("SKIP_CLEAN_GIT_CHECK", "0")  # in case it is set in the dev test env.
+        monkeypatch.setattr(cluv.cli.submit.console, "quiet", False)
+
+        def mock_subprocess_run(command: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
             if command == ["git", "status", "--porcelain"]:
                 return subprocess.CompletedProcess(
                     command, 0, stdout=" M cluv/cli/submit.py\n", stderr=""
@@ -1122,14 +1163,58 @@ class TestEnsureCleanGitState:
             lambda message, **kwargs: messages.append((message, kwargs)),
         )
 
-        with pytest.raises(SystemExit):
+        with pytest.raises(SystemExit) as exc_info:
             ensure_clean_git_state()
 
+        assert exc_info.value.code == 1
         assert messages == [
             (
-                "Working directory is dirty. Please commit your changes before submitting, or use "
-                "`--autocommit` (`hydra.launcher.autocommit=True` when using Hydra).",
-                {"style": "red"},
+                "Working directory is dirty. Jobs run the committed code, without these changes:\n"
+                "   M cluv/cli/submit.py\n"
+                "Please commit these changes before submitting, or use `--autocommit` "
+                "(`hydra.launcher.autocommit=True` when using Hydra).",
+                {"style": "red", "markup": False},
+            )
+        ]
+
+    def test_ensure_clean_git_state_warns_about_untracked_files(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Untracked files don't block the submission, but a warning lists them, because
+        untracked files don't reach the clusters."""
+        messages: list[tuple[str, dict]] = []
+
+        def mock_subprocess_run(command: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
+            if command == ["git", "status", "--porcelain"]:
+                return subprocess.CompletedProcess(
+                    command, 0, stdout="?? data/params.json\n?? logs/\n", stderr=""
+                )
+            raise AssertionError(f"Unexpected subprocess.run call: {command}")
+
+        def mock_subprocess_check_output(command: list[str], **kwargs) -> str:
+            if command == ["git", "rev-parse", "--abbrev-ref", "HEAD"]:
+                return "main\n"
+            if command == ["git", "rev-parse", "HEAD"]:
+                return "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\n"
+            raise AssertionError(f"Unexpected subprocess.check_output call: {command}")
+
+        monkeypatch.setattr(subprocess, "run", mock_subprocess_run)
+        monkeypatch.setattr(subprocess, "check_output", mock_subprocess_check_output)
+        monkeypatch.setattr(
+            cluv.cli.submit.console,
+            "print",
+            lambda message, **kwargs: messages.append((message, kwargs)),
+        )
+
+        assert ensure_clean_git_state() == "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        assert messages == [
+            (
+                "Warning: these untracked files are not sent to the cluster:\n"
+                "  data/params.json\n"
+                "  logs/\n"
+                "Commit the ones that the job needs, and add the others to `.gitignore` to hide "
+                "this warning.",
+                {"style": "yellow", "markup": False},
             )
         ]
 
@@ -1460,7 +1545,7 @@ async def test_submit_cancels_in_flight_jobs_when_interrupted(
             return subprocess.CompletedProcess(
                 program_and_args, returncode=0, stdout=f"{jobid}", stderr=""
             )
-        if full_command == f"scancel {jobid}":
+        if f"scancel {jobid}" in full_command:
             return subprocess.CompletedProcess(
                 program_and_args, returncode=0, stdout="", stderr=""
             )
@@ -1611,7 +1696,7 @@ async def test_submit_races_the_allocations_of_a_cluster(
                     assert job_id == def_job_id
                     states.append(f"{job_id}|RUNNING")
             return _result("\n".join(states))
-        if full_command == f"scancel {rrg_job_id}":
+        if f"scancel {rrg_job_id}" in full_command:
             cancelled.append(rrg_job_id)
             return _result("")
         pytest.fail(f"Unexpected command: {full_command}")
@@ -1749,7 +1834,7 @@ async def test_submit_first_considers_current_cluster(
         ):
             scancel_received_on_other_cluster = True
             return _result("")
-        if not runs_first_on_current_cluster and full_command == f"scancel {this_cluster_jobid}":
+        if not runs_first_on_current_cluster and f"scancel {this_cluster_jobid}" in full_command:
             scancel_received_on_this_cluster = True
             return _result("")
         print(*run_commands, sep="\n")
@@ -1798,3 +1883,54 @@ async def test_submit_first_considers_current_cluster(
         assert returned_job.job_id == this_cluster_jobid
     else:
         assert returned_job.job_id == other_cluster_jobid
+
+
+def test_submit_exits_nonzero_when_every_submission_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`cluv submit first` exits 1, not 0, when every racing job failed (#257)."""
+    monkeypatch.setattr(
+        cluv_main, "submit", mock.AsyncMock(spec=cluv_main.submit, return_value=None)
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        cluv_main.main(["submit", "first", "--", "python", "main.py"])
+
+    assert exc_info.value.code == 1
+
+
+async def test_wait_for_jobs_to_cancel_gives_up_after_timeout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """If a job never gets cancelled (e.g. `scancel` keeps failing), warn instead of hanging."""
+    job = cluv.cache.Job(
+        cluster="killarney",
+        remote=None,
+        job_script=Path("scripts/job.sh"),
+        sbatch_args={},
+        program_args=[],
+        sbatch_command="sbatch ...",
+        n_chunks=None,
+        git_commit="deadbeef",
+        job_id=1234,
+        submitted_at=datetime.datetime(2026, 1, 1),
+    )
+    row = SubmissionProgress(job=job, log_path=tmp_path / "log.txt", state="RUNNING")
+
+    async def _always_running(_remote, job_ids):
+        return ["RUNNING" for _ in job_ids]
+
+    monkeypatch.setattr(cluv.cli.submit, "run_scancel", unittest.mock.AsyncMock())
+    monkeypatch.setattr(cluv.cli.submit, "get_job_states_with_sacct", _always_running)
+
+    with console.capture() as cap:
+        await asyncio.wait_for(
+            wait_for_jobs_to_cancel(
+                [row], {"killarney": None}, initial_delay=0, timeout_seconds=0.1
+            ),
+            timeout=5,
+        )
+    assert row.state == "RUNNING"
+    output = cap.get()
+    assert "Could not confirm that these jobs were cancelled" in output
+    assert "scancel 1234" in output

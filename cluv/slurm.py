@@ -13,7 +13,18 @@ from datetime import datetime, timedelta, timezone
 
 from cluv.remote import Remote, run
 
-FAILED_JOB_STATES = ["FAILED", "CANCELLED", "TIMEOUT", "NODE_FAIL", "OUT_OF_MEMORY", "PREEMPTED"]
+FAILED_JOB_STATES = [
+    "BOOT_FAIL",
+    "CANCELLED",
+    "DEADLINE",
+    "FAILED",
+    "NODE_FAIL",
+    "OUT_OF_MEMORY",
+    "PREEMPTED",
+    "TIMEOUT",
+]
+# States in which a job is done for good (it won't run, or run again).
+TERMINAL_JOB_STATES = [*FAILED_JOB_STATES, "COMPLETED"]
 
 
 @dataclass
@@ -108,13 +119,14 @@ async def get_job_states_with_sacct(remote: Remote | None, jobs: list[int]) -> l
 def parse_sacct_job_states(output: str) -> dict[int, str]:
     """Parse `job_id|state` lines from sacct into one state per job.
 
-    A job array has one line per task (`1234_0`, `1234_[1-3]`). It is RUNNING or COMPLETED as soon
-    as one of its tasks is, else PENDING if one is pending, else the state of its first task.
+    A job array has one line per task (`1234_0`, `1234_[1-3]`), and a heterogeneous job (`#SBATCH
+    hetjob`) one per component (`1234+0`, `1234+1`). The job is RUNNING or COMPLETED as soon as one
+    of these is, else PENDING if one is pending, else the state of the first one.
     """
     states_per_job: dict[int, list[str]] = defaultdict(list)
     for line in output.splitlines():
         job_id_str, _, state = line.partition("|")
-        job_id = int(job_id_str.partition("_")[0])
+        job_id = int(re.split(r"[_+]", job_id_str, maxsplit=1)[0])
         states_per_job[job_id].append(state)
     return {
         job_id: next((s for s in ("RUNNING", "COMPLETED", "PENDING") if s in states), states[0])
@@ -129,9 +141,7 @@ async def run_sacct(
     additional_args: str = "",
 ) -> str:
     """Run sacct on the given job id, or comma-separated job ids, and return the output."""
-    sacct_command = (
-        f"sacct -j {jobs} --format={format} --parsable2 --noheader --allocations {additional_args}"
-    )
+    sacct_command = f"bash --login -c 'sacct -j {jobs} --format={format} --parsable2 --noheader --allocations {additional_args}'"
     if remote:
         return await remote.get_output(sacct_command, hide=True)
     result = await run(tuple(shlex.split(sacct_command)), hide=True)

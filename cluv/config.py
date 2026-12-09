@@ -53,6 +53,9 @@ class PartialClusterConfig:
     project_dir: str | None = None
     """Path where the project should be cloned on this cluster."""
 
+    cluster_link: str | None = None
+    """Link to the documentation of this cluster (how to get access, how to use it, ...)."""
+
 
 PathType = TypeVar("PathType", Path, PurePosixPath, default=PurePosixPath)
 
@@ -91,6 +94,9 @@ class ClusterConfig(Generic[PathType]):
 
     project_dir: PathType | None
     """Path where the project should be cloned on this cluster."""
+
+    cluster_link: str | None
+    """Link to the documentation of this cluster (how to get access, how to use it, ...)."""
 
 
 @dataclass(frozen=True)
@@ -167,6 +173,20 @@ class CluvConfig(BaseModel):
     def clusters_names(self) -> list[str]:
         return list(self.clusters.keys())
 
+    @property
+    def data_source_cluster(self) -> str | None:
+        """The cluster in `data_source`, or None if `data_source` is unset or a local path."""
+        if self.data_source and ":" in self.data_source:  # "[cluster:]path" (POSIX-only tool)
+            return self.data_source.partition(":")[0]
+        return None
+
+    @property
+    def data_source_path(self) -> str | None:
+        """The path in `data_source`, without the cluster, or None if `data_source` is unset."""
+        if self.data_source and ":" in self.data_source:
+            return self.data_source.partition(":")[2]
+        return self.data_source
+
     def get_cluster_config(self, cluster: str) -> ClusterConfig:
         """Returns the cluster config for a specific cluster.
 
@@ -194,6 +214,7 @@ class CluvConfig(BaseModel):
             datasets_path=PurePosixPath(datasets_path) if datasets_path else None,
             job_script_path=PurePosixPath(job_script_path) if job_script_path else None,
             project_dir=PurePosixPath(project_dir) if project_dir else None,
+            cluster_link=cluster_config.cluster_link,
         )
 
 
@@ -248,12 +269,9 @@ def current_cluster_config() -> ClusterConfig[Path] | None:
         return None  # not on a cluster.
     cluv_config = get_cluv_config()
     cluster_config = cluv_config.get_cluster_config(cluster)
-    data_source = cluv_config.data_source
-    if data_source:
-        source_cluster, _, data_path = data_source.partition(":")
-        if cluster == source_cluster:
-            # use the dataset path from the data_source setting as the datasets_path.
-            cluster_config = dataclasses.replace(cluster_config, datasets_path=Path(data_path))
+    if cluster == cluv_config.data_source_cluster and (data_path := cluv_config.data_source_path):
+        # use the dataset path from the data_source setting as the datasets_path.
+        cluster_config = dataclasses.replace(cluster_config, datasets_path=Path(data_path))
     return dataclasses.replace(  # type: ignore
         cluster_config,
         **{

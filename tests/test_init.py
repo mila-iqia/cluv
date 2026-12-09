@@ -516,11 +516,11 @@ class TestAskQuestions:
     )
 
     @pytest.mark.parametrize("mila_access", [True, False])
-    def test_mila_cluster_is_selected_by_default_with_access_to_it(
+    def test_mila_clusters_are_selected_by_default_with_access_to_mila(
         self, mila_access: bool, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The answer to the Mila question, not its default answer, decides whether the Mila
-        cluster is selected by default."""
+        clusters (Mila and Lynx) are selected by default, with or without an SSH entry."""
         defaults = dataclasses.replace(
             self.defaults, clusters=["rorqual"], mila_access=not mila_access
         )
@@ -531,33 +531,7 @@ class TestAskQuestions:
         ask_questions(TEMPLATE, defaults, HOME_PROJECT_DIR, SCRATCH_PROJECT_DIR)
 
         assert asked["Do you have access to the Mila cluster?"] == (not mila_access)
-        expected_selection = ["mila", "rorqual"] if mila_access else ["rorqual"]
-        assert asked["Which clusters do you want to use?"] == expected_selection
-
-    @pytest.mark.parametrize(
-        ("mila_access", "ssh_clusters", "expected_selection"),
-        [
-            (True, ["lynx", "rorqual"], ["mila", "lynx", "rorqual"]),
-            (True, ["rorqual"], ["mila", "rorqual"]),
-            (False, ["lynx", "rorqual"], ["rorqual"]),
-        ],
-    )
-    def test_lynx_is_selected_by_default_with_mila_access_and_an_ssh_entry(
-        self,
-        mila_access: bool,
-        ssh_clusters: list[str],
-        expected_selection: list[str],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """Not every Mila member has access to Lynx: it's selected by default only for the users
-        who have access to the Mila cluster and a `Host lynx` entry in ~/.ssh/config."""
-        defaults = dataclasses.replace(self.defaults, clusters=ssh_clusters)
-        asked = answer_questions(
-            monkeypatch, mila_access=mila_access, clusters=["rorqual"], texts={}
-        )
-
-        ask_questions(TEMPLATE, defaults, HOME_PROJECT_DIR, SCRATCH_PROJECT_DIR)
-
+        expected_selection = ["mila", "lynx", "rorqual"] if mila_access else ["rorqual"]
         assert asked["Which clusters do you want to use?"] == expected_selection
 
     @pytest.mark.parametrize("mila_access", [True, False])

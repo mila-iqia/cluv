@@ -100,7 +100,7 @@ the config, and suggests a `sbatch_args` line with all your accounts on the clus
 the clusters where you have no account, since Slurm refuses your jobs there.
 
 When you have access to multiple accounts on a cluster, you can list them all in the config.
-`cluv submit` will submit one job per allocation and keep the first one that starts.
+`cluv submit` will submit the job with the allocation where it would start the earliest.
 
 For example, a core Mila student whose PI also has an allocation on Rorqual:
 
@@ -263,5 +263,5 @@ cluv sync                          # Copy the results back into `logs/` (once th
   complete multi-node, multi-GPU training project, ready to run on every cluster.
 - [Configuring job submission](submit/config.md): merge rules, multiple job configurations,
   and what cluv injects into every job.
-- [Racing clusters with `cluv submit first`](submit/racing-clusters.md).
+- [Picking the earliest cluster with `cluv submit first`](submit/racing-clusters.md).
 - [Hydra launcher](../hydra-launcher.md): launch Hydra sweeps on remote clusters.

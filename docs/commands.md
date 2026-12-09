@@ -228,12 +228,13 @@ cluv submit <cluster> [<job.sh>] [options] [sbatch-args...] [-- program-args...]
 **Arguments**
 
 `cluster`
-:   The cluster to submit the job on. Can be set to `first` to [submit the job to every cluster
-    and wait until one of them starts](guides/submit/racing-clusters.md); once one starts, the
-    others are automatically cancelled. The same happens when the target cluster has
+:   The cluster to submit the job on. Can be set to `first` to [submit the job to the cluster
+    where it would start the earliest](guides/submit/racing-clusters.md): cluv asks every cluster
+    when the job would start with `sbatch --test-only`, and only submits it to the earliest one.
+    The same happens when the target cluster has
     [more than one job configuration](guides/submit/config.md#multiple-job-configurations-on-the-same-cluster)
-    configured: one job is submitted per configuration, and only the first one to start is kept.
-    If every submitted job fails, `cluv submit` exits with code 1.
+    configured: only the configuration that would start the earliest is submitted.
+    If every submission fails (or is rejected by `sbatch --test-only`), `cluv submit` exits with code 1.
 
 `job.sh`
 :   Path to the sbatch job script, relative to the project root. Defaults to the job script
@@ -265,8 +266,8 @@ cluv submit <cluster> [<job.sh>] [options] [sbatch-args...] [-- program-args...]
 
 `--vram=<amount>`
 :   The amount of GPU memory your job needs, for example `--vram=10GB`. One job is submitted for
-    each GPU type of the cluster that has at least that much VRAM, and only the first one to start
-    is kept, the others being cancelled.
+    each GPU type of the cluster that has at least that much VRAM, and only the one that
+    `sbatch --test-only` says would start the earliest is submitted.
 
     This makes single-GPU jobs start much sooner on the clusters that have
     [MIG](https://docs.alliancecan.ca/wiki/Multi-Instance_GPU) slices (Fir, Rorqual, Narval, ...),
@@ -276,8 +277,8 @@ cluv submit <cluster> [<job.sh>] [options] [sbatch-args...] [-- program-args...]
     cluv submit rorqual scripts/job.sh --gpus=1 --vram=10GB
     ```
 
-    On Rorqual, this races a `1g.10gb` slice, a `2g.20gb` slice, a `3g.40gb` slice and a full H100
-    against each other. When a GPU model is already requested (e.g. `--gpus=h100:1`), only that
+    On Rorqual, this compares a `1g.10gb` slice, a `2g.20gb` slice, a `3g.40gb` slice and a full
+    H100. When a GPU model is already requested (e.g. `--gpus=h100:1`), only that
     model and its MIG slices are considered.
 
     The GPU types (and how much VRAM they have) are read from `sinfo` on the cluster and cached for

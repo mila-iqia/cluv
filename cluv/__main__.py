@@ -145,7 +145,9 @@ def main(argv: list[str] | None = None) -> None:
                 name, _, value = arg.partition("=")
                 if name == f"--{dashed}":
                     args_dict[flag] = (
-                        action.type(value) if value and action.type else value or action.const
+                        action.type(value)
+                        if value and callable(action.type)
+                        else value or action.const
                     )
                 else:
                     remaining_sbatch_args.append(arg)

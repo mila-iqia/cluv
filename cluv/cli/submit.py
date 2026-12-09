@@ -373,10 +373,10 @@ async def estimate_start_time(row: SubmissionProgress[Submission]) -> None:
     """Ask `sbatch --test-only` when `row`'s job would start, without queuing it.
 
     Sets `row.start_time` (None if the output can't be parsed), or `row.error` if Slurm rejects
-    the job.
+    the job. This is done quietly: the full command and its output only go to `row.log_path`.
     """
     result = await run_sbatch_command(
-        row.job, get_test_only_command(row.job.sbatch_command), warn=True
+        row.job, get_test_only_command(row.job.sbatch_command), warn=True, quiet=True
     )
     with row.log_path.open("a") as f:
         f.write(
@@ -384,8 +384,11 @@ async def estimate_start_time(row: SubmissionProgress[Submission]) -> None:
             f"{result.stdout}{result.stderr}"
         )
     if result.returncode != 0:
+        # Only show the actual error: it comes last, after any banner from an `sbatch` wrapper.
+        error_lines = (result.stderr or result.stdout).strip().splitlines() or ["(no output)"]
         row.error = JobSubmissionFailed(
-            f"Slurm rejected the job on cluster {row.cluster}: {result.stderr or result.stdout}"
+            f"Slurm rejected the job on cluster {row.cluster}: {error_lines[-1]} "
+            f"(see {row.log_path})"
         )
         row.state = "REJECTED"
         console.log(f"[red]{row.error}[/red]")
@@ -779,10 +782,13 @@ async def submit_job(submission: Submission, log_path: Path) -> Job:
 
 
 async def run_sbatch_command(
-    submission: Submission, command: str, warn: bool
+    submission: Submission, command: str, warn: bool, quiet: bool = False
 ) -> subprocess.CompletedProcess[str]:
-    """Run an `sbatch` command for `submission`, over SSH or on this cluster."""
-    display = display_commands.get()
+    """Run an `sbatch` command for `submission`, over SSH or on this cluster.
+
+    With `quiet`, neither the command nor its output (nor a warning if it fails) is printed.
+    """
+    display = display_commands.get() and not quiet
     if submission.remote is not None:
         return await submission.remote.run(command, display=display, warn=warn, hide=not display)
     return await run(tuple(shlex.split(command)), _display=display, warn=warn, hide=not display)

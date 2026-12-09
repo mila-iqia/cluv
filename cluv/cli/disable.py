@@ -10,6 +10,7 @@ from cluv.cache import (
     enable_cluster,
     get_disabled_clusters,
 )
+from cluv.config import get_cluv_config
 from cluv.slurm import parse_slurm_time
 from cluv.utils import console
 
@@ -112,8 +113,6 @@ def disable(cluster: str, period: str | None = None) -> None:
             like ``"2h"``, ``"1d 6h"``.  When omitted the cluster is disabled
             indefinitely until ``cluv enable <cluster>`` is run.
     """
-    from cluv.config import get_cluv_config
-
     try:
         config = get_cluv_config()
         if cluster not in config.clusters_names:

@@ -2,11 +2,14 @@ import asyncio
 import dataclasses
 import importlib
 import re
+from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Literal
 from unittest import mock
 
 import pytest
 
+from cluv.cache import Job
 from cluv.cli import status
 from cluv.cli.status import ClusterStatus
 from cluv.cli.sync import get_active_remotes
@@ -163,20 +166,88 @@ def _fake_cluster_statuses(monkeypatch: pytest.MonkeyPatch, timed_out: set[str])
     monkeypatch.setattr(status_module, "get_cluster_status", fake_get_cluster_status)
 
 
+def _job(cluster: str, job_id: int) -> Job:
+    return Job(
+        cluster=cluster,
+        remote=None,
+        job_script=Path("scripts/job.sh"),
+        sbatch_args={},
+        program_args=["python", "main.py"],
+        sbatch_command="bash --login -c '...'",
+        n_chunks=None,
+        git_commit="deadbeef",
+        job_id=job_id,
+        submitted_at=datetime(2026, 7, 1, 12, 0, 0),
+    )
+
+
 async def test_status_waits_only_once_for_a_cluster_that_timed_out(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The jobs of a cluster whose status query timed out are not queried again (#297)."""
     _fake_cluster_statuses(monkeypatch, timed_out={"rorqual"})
-    monkeypatch.setattr(status_module, "load_jobs", lambda: [])
-    get_job_infos = mock.AsyncMock(return_value={})
-    monkeypatch.setattr(status_module, "get_job_infos", get_job_infos)
+    monkeypatch.setattr(
+        status_module, "load_jobs", lambda: [_job("rorqual", 1), _job("narval", 2)]
+    )
+    fetch_live_job_info = mock.AsyncMock(return_value={})
+    monkeypatch.setattr(status_module, "fetch_live_job_info", fetch_live_job_info)
 
     with console.capture():
         await status(table="all", all_jobs=False)
 
-    get_job_infos.assert_awaited_once()
-    assert get_job_infos.await_args.args[1] == ["narval"]
+    fetch_live_job_info.assert_awaited_once_with("narval", [2], {})
+
+
+@pytest.mark.timeout(30)
+async def test_status_shows_a_cluster_as_soon_as_it_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tables show a cluster that answered, and its jobs, while another cluster is still
+    waited for (#297)."""
+    _fake_cluster_statuses(monkeypatch, timed_out=set())
+    monkeypatch.setattr(
+        status_module, "load_jobs", lambda: [_job("rorqual", 1), _job("narval", 2)]
+    )
+    rorqual_answers = asyncio.Event()
+
+    async def get_cluster_status(cluster: str, disabled_clusters: dict) -> ClusterStatus:
+        if cluster == "rorqual":
+            await rorqual_answers.wait()
+        return dataclasses.replace(status_module.get_default_cluster_status(cluster), online=True)
+
+    async def fetch_live_job_info(cluster: str, job_ids: list[int], disabled_clusters: dict):
+        return {job_id: status_module.LiveJobInfo(cluster, state="RUNNING") for job_id in job_ids}
+
+    monkeypatch.setattr(status_module, "get_cluster_status", get_cluster_status)
+    monkeypatch.setattr(status_module, "fetch_live_job_info", fetch_live_job_info)
+    # Keep the function that the live display calls to draw the tables.
+    live = mock.MagicMock()
+    monkeypatch.setattr(status_module, "Live", live)
+
+    def draw_tables() -> str:
+        with console.capture() as cap:
+            console.print(live.call_args.kwargs["get_renderable"]())
+        return cap.get()
+
+    # The jobs table starts each row with the cluster and the job id.
+    narval_job, rorqual_job = (
+        re.compile(r"narval\s+2\s.*RUNNING"),
+        re.compile(r"rorqual\s+1\s.*RUNNING"),
+    )
+    task = asyncio.create_task(status(table="all", all_jobs=False))
+    while not (live.called and narval_job.search(draw_tables())):
+        await asyncio.sleep(0.01)
+    tables = draw_tables()
+
+    assert "● narval" in tables
+    # rorqual and its job are still waited for.
+    assert "● rorqual" not in tables and "⚠ rorqual" not in tables
+    assert not rorqual_job.search(tables)
+
+    rorqual_answers.set()
+    await asyncio.wait_for(task, timeout=5)
+    tables = draw_tables()
+    assert "● rorqual" in tables and rorqual_job.search(tables)
 
 
 async def test_status_shows_no_answer_and_how_to_reset_the_connection(
@@ -227,3 +298,37 @@ async def test_status_still_suggests_cluv_login_when_every_cluster_is_disconnect
 
     assert "No active connections to any clusters found" in output
     assert "No answer" not in output
+
+
+def test_rows_do_not_move_when_another_cluster_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rows of a cluster that answered keep their layout when a cluster with longer
+    content (GPU names, job status) answers after it (#297)."""
+    # At 80 columns, the jobs table is too narrow for its columns to move, even without
+    # ratios: a fixed width keeps the test meaningful whatever the terminal.
+    monkeypatch.setattr(console, "width", 120)
+    mila, narval = (
+        dataclasses.replace(
+            status_module.get_default_cluster_status(name), online=True, gpu_stats={gpu: (1, 8)}
+        )
+        for name, gpu in [("mila", "A100"), ("narval", "a100_3g.20gb")]
+    )
+    jobs = [_job("mila", 1), _job("narval", 2)]
+    mila_info = {1: status_module.LiveJobInfo("mila", "RUNNING")}
+    narval_info = {2: status_module.LiveJobInfo("narval", "OUT_OF_MEMORY", timedelta(hours=26))}
+
+    def mila_lines(narval_answered: bool) -> list[str]:
+        with console.capture() as cap:
+            console.print(
+                status_module._build_cluster_table(
+                    {"mila": mila, "narval": narval if narval_answered else None}, {}
+                ),
+                status_module._build_cluv_jobs_table(
+                    jobs,
+                    {},
+                    mila_info | narval_info if narval_answered else mila_info,
+                    waiting_clusters=() if narval_answered else ["narval"],
+                ),
+            )
+        return [line for line in cap.get().splitlines() if "mila" in line]
+
+    assert mila_lines(narval_answered=False) == mila_lines(narval_answered=True)

@@ -4,12 +4,16 @@ import asyncio
 import logging
 import shlex
 import subprocess
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from rich import box
+from rich.console import Group, RenderableType
+from rich.live import Live
 from rich.panel import Panel
+from rich.spinner import Spinner
 from rich.table import Table
 from rich.text import Text
 
@@ -372,10 +376,14 @@ def _gpu_bar(idle: int, total: int, width: int = 10) -> Text:
     return Text(f"{bar_str} {idle:>4}/{total}", style=colour)
 
 
-def _gpu_bars(gpu_stats: dict[str, tuple[int, int]], name_width: int) -> Text:
+def _gpu_bars(gpu_stats: dict[str, tuple[int, int]]) -> Text:
     """Return one free-GPU bar per model, stacked vertically and labelled."""
     if not gpu_stats:
         return Text("N/A", style="dim")
+
+    # The names are padded to the longest name of this cluster only, so that the bars of a
+    # cluster don't move when a cluster with longer GPU names answers later.
+    name_width = max(len(model) for model in gpu_stats)
 
     bars = Text()
     for i, (model, (idle, total)) in enumerate(gpu_stats.items()):
@@ -392,10 +400,13 @@ def _gpu_bars(gpu_stats: dict[str, tuple[int, int]], name_width: int) -> Text:
 # Main display
 # ---------------------------------------------------------------------------
 def _build_cluster_table(
-    data: list[ClusterStatus],
+    data: dict[str, ClusterStatus | None],
     disabled_clusters: dict[str, DisabledCluster],
 ) -> Table:
-    """Build the cluster overview table with live status info and the user's job counts."""
+    """Build the cluster overview table with live status info and the user's job counts.
+
+    A cluster mapped to `None` has not answered yet: its row shows a spinner next to its name.
+    """
     table = Table(
         title="Cluster Overview",
         box=box.ROUNDED,
@@ -405,14 +416,18 @@ def _build_cluster_table(
         expand=True,
     )
 
-    table.add_column("Cluster", style="bold")
-    table.add_column("Available GPUs (by type)", justify="left")
-    table.add_column("My jobs", justify="left")
-    table.add_column("Storage used", justify="left")
+    # Each column gets a fixed share of the width, whatever is in it, so that the columns
+    # don't move while the clusters answer one after the other.
+    table.add_column("Cluster", style="bold", ratio=2)
+    table.add_column("Available GPUs (by type)", justify="left", ratio=5)
+    table.add_column("My jobs", justify="left", ratio=2)
+    table.add_column("Storage used", justify="left", ratio=4)
 
-    max_gpu_name_width = max((len(model) for c in data for model in c.gpu_stats), default=0)
+    for name, c in data.items():
+        if c is None:
+            table.add_row(Spinner("dots", text=Text(name)), "", "", "")
+            continue
 
-    for c in data:
         status = Text("● ", style="bold green") if c.online else Text("⚠ ", style="bold red")
         cluster_name = Text(c.name, style="bold magenta" if c.online else "bold bright_black")
         cluster_status = status + cluster_name + "\n"
@@ -441,12 +456,26 @@ def _build_cluster_table(
 
         table.add_row(
             cluster_status,
-            _gpu_bars(c.gpu_stats, max_gpu_name_width) if c.online else "-",
+            _gpu_bars(c.gpu_stats) if c.online else "-",
             my_jobs if c.online else "-",
             home_bar + "\n" + scratch_bar if c.online else "-",
         )
 
     return table
+
+
+def _clusters_tip(clusters_status: dict[str, ClusterStatus | None]) -> Text | None:
+    """What to try when some clusters did not answer, or when no cluster is connected."""
+    # `cluv login` does not help with a cluster that timed out: while the local SSH
+    # master process runs, it does not reconnect, even when the connection is dead (#266).
+    if timed_out := [c.name for c in clusters_status.values() if c and c.timed_out]:
+        return _no_answer_tip(timed_out)
+    if clusters_status and all(c and not c.online for c in clusters_status.values()):
+        return Text.from_markup(
+            "No active connections to any clusters found. Run [bold]cluv login[/bold] first.",
+            style="yellow",
+        )
+    return None
 
 
 def _no_answer_tip(clusters: list[str]) -> Text:
@@ -466,7 +495,7 @@ def _no_answer_tip(clusters: list[str]) -> Text:
             ["ssh", *get_multiplexing_options_to_use(cluster), "-O", "exit", cluster]
         )
         lines.append(f"  {exit_command}, then cluv login {cluster}")
-    return Text("\n".join(lines))
+    return Text("\n".join(lines), style="yellow")
 
 
 def _resolve_branch_names(cached_jobs: list[Job]) -> dict[str, str]:
@@ -495,9 +524,16 @@ def _resolve_branch_names(cached_jobs: list[Job]) -> dict[str, str]:
 
 
 def _build_cluv_jobs_table(
-    cached_jobs: list[Job], live_info: dict[int, LiveJobInfo], max_jobs: int | None
+    jobs: list[Job],
+    branch_names: dict[str, str],
+    live_info: dict[int, LiveJobInfo],
+    waiting_clusters: Collection[str] = (),
 ) -> Table:
-    """Build the jobs overview table with one row per cached job, enriched with live status info."""
+    """Build the jobs overview table with one row per job, enriched with live status info.
+
+    `branch_names` comes from `_resolve_branch_names(jobs)`. The jobs on `waiting_clusters`,
+    whose live info has not arrived yet, show a spinner.
+    """
     table = Table(
         title="Cluv Jobs Overview",
         box=box.SIMPLE_HEAVY,
@@ -506,19 +542,17 @@ def _build_cluv_jobs_table(
         expand=True,
     )
 
-    table.add_column("Cluster", style="bold magenta")
-    table.add_column("Job ID", style="bold magenta")
-    table.add_column("Branch (commit)")
-    table.add_column("Submitted at")
-    table.add_column("Job status")
-    table.add_column("Waiting time")
-    table.add_column("Elapsed time")
+    # Each column gets a fixed share of the width, whatever is in it, so that the columns
+    # don't move while the clusters answer one after the other.
+    table.add_column("Cluster", style="bold magenta", ratio=3)
+    table.add_column("Job ID", style="bold magenta", ratio=3)
+    table.add_column("Branch (commit)", ratio=6)
+    table.add_column("Submitted at", ratio=3)
+    table.add_column("Job status", ratio=4)
+    table.add_column("Waiting time", ratio=2)
+    table.add_column("Elapsed time", ratio=2)
 
-    shown_jobs = list(reversed(cached_jobs))[:max_jobs]
-    branch_names = _resolve_branch_names(shown_jobs)
-
-    # Reverse the cached jobs so the most recent ones are shown first in the jobs table.
-    for job in shown_jobs:
+    for job in jobs:
         info = live_info.get(job.job_id)
 
         submitted_str = job.submitted_at.astimezone().strftime("%b %d %H:%M")
@@ -531,7 +565,9 @@ def _build_cluv_jobs_table(
         job_id = Text(str(job.job_id))
         state, wait_time, elapsed_time = "-", "-", "-"
 
-        if info:
+        if job.cluster in waiting_clusters:
+            state, wait_time, elapsed_time = Spinner("dots"), "", ""
+        elif info:
             if info.array_tasks:
                 job_id += Text(f" [{len(info.array_tasks)}]", style="dim")
                 state = _count_states(info.array_tasks)
@@ -592,25 +628,6 @@ def _build_job_table_legend(max_jobs: int | None, total_jobs: int) -> Panel:
     )
 
 
-async def get_job_infos(
-    cached_jobs: list[Job],
-    clusters: list[str],
-    disabled_clusters: dict[str, DisabledCluster],
-) -> dict[int, LiveJobInfo]:
-    """Fetch live job info for all cached jobs."""
-    # Regroup jobs by cluster
-    cluster_jobs: dict[str, list[int]] = {}
-    for job in cached_jobs:
-        if job.cluster in clusters:
-            cluster_jobs.setdefault(job.cluster, []).append(job.job_id)
-
-    # Fetch live job info for all cached jobs
-    results = await asyncio.gather(
-        *(fetch_live_job_info(c, ids, disabled_clusters) for c, ids in cluster_jobs.items())
-    )
-    return {jid: info for cluster_result in results for jid, info in cluster_result.items()}
-
-
 async def status(table: Literal["clusters", "jobs", "all"], all_jobs: bool) -> None:
     """Show status of clusters and jobs.
 
@@ -625,6 +642,9 @@ async def status(table: Literal["clusters", "jobs", "all"], all_jobs: bool) -> N
 
     The "jobs" table shows one row per job from the cache, with live status info (state,
     elapsed time, wait time).
+
+    The tables fill in as the clusters answer: each cluster is asked for its status, then for
+    its jobs, without waiting for the other clusters.
     """
     console.print()
     console.rule("[bold cyan]cluv status[/bold cyan]")
@@ -632,48 +652,61 @@ async def status(table: Literal["clusters", "jobs", "all"], all_jobs: bool) -> N
 
     clusters = get_cluv_config().clusters_names
     disabled_clusters = get_disabled_clusters()
-    # A cluster that did not answer the status query is not asked for its jobs too, so
-    # `cluv status` waits for it only once.
-    timed_out_clusters: list[str] = []
+    show_clusters = table in ("clusters", "all")
+    show_jobs = table in ("jobs", "all")
 
-    if table in ("clusters", "all"):
-        # Query clusters in parallel
-        with console.status("Fetching clusters status..."):
-            clusters_status: list[ClusterStatus] = [
-                d
-                for d in await asyncio.gather(
-                    *(get_cluster_status(c, disabled_clusters) for c in clusters)
+    cached_jobs = load_jobs() if show_jobs else []
+    max_jobs = None if all_jobs else DEFAULT_SHOW_JOBS
+    # The most recent jobs first.
+    shown_jobs = list(reversed(cached_jobs))[:max_jobs]
+    branch_names = _resolve_branch_names(shown_jobs) if shown_jobs else {}
+    cluster_to_job_ids: dict[str, list[int]] = {}
+    for job in shown_jobs:
+        if job.cluster in clusters:
+            cluster_to_job_ids.setdefault(job.cluster, []).append(job.job_id)
+
+    # Filled in as the clusters answer. The status of a cluster is `None` until it answers.
+    clusters_status: dict[str, ClusterStatus | None] = dict.fromkeys(clusters)
+    jobs_status: dict[int, LiveJobInfo] = {}
+    clusters_waited_for_jobs = set(cluster_to_job_ids)
+
+    async def fetch(cluster: str) -> None:
+        try:
+            if show_clusters:
+                cluster_status = await get_cluster_status(cluster, disabled_clusters)
+                clusters_status[cluster] = cluster_status
+                # A cluster that did not answer the status query is not asked for its jobs
+                # too, so `cluv status` waits for it only once.
+                if cluster_status.timed_out:
+                    return
+            if cluster in cluster_to_job_ids:
+                jobs_status.update(
+                    await fetch_live_job_info(
+                        cluster, cluster_to_job_ids[cluster], disabled_clusters
+                    )
                 )
+        finally:
+            clusters_waited_for_jobs.discard(cluster)
+
+    def render() -> Group:
+        renderables: list[RenderableType] = []
+        if show_clusters:
+            renderables += [
+                _build_cluster_table(clusters_status, disabled_clusters),
+                _build_cluster_table_legend(),
             ]
-        timed_out_clusters = [c.name for c in clusters_status if c.timed_out]
-
-        # `cluv login` does not help with a cluster that timed out: while the local SSH
-        # master process runs, it does not reconnect, even when the connection is dead (#266).
-        if timed_out_clusters:
-            console.print(_no_answer_tip(timed_out_clusters), style="yellow")
-        elif clusters_status and all(not c.online for c in clusters_status):
-            console.print(
-                (
-                    "No active connections to any clusters found. "
-                    "Run [bold]cluv login[/bold] first."
+            if tip := _clusters_tip(clusters_status):
+                renderables.append(tip)
+            renderables.append("")
+        if show_jobs:
+            renderables += [
+                _build_cluv_jobs_table(
+                    shown_jobs, branch_names, jobs_status, clusters_waited_for_jobs
                 ),
-                style="yellow",
-            )
+                _build_job_table_legend(max_jobs, len(cached_jobs)),
+                "",
+            ]
+        return Group(*renderables)
 
-        console.print(_build_cluster_table(clusters_status, disabled_clusters))
-        console.print(_build_cluster_table_legend())
-        console.print()
-
-    if table in ("jobs", "all"):
-        cached_jobs = load_jobs()
-        with console.status("Fetching jobs status..."):
-            jobs_status = await get_job_infos(
-                cached_jobs,
-                [c for c in clusters if c not in timed_out_clusters],
-                disabled_clusters,
-            )
-
-        max_jobs = None if all_jobs else DEFAULT_SHOW_JOBS
-        console.print(_build_cluv_jobs_table(cached_jobs, jobs_status, max_jobs))
-        console.print(_build_job_table_legend(max_jobs, len(cached_jobs)))
-        console.print()
+    with Live(get_renderable=render, console=console, refresh_per_second=4):
+        await asyncio.gather(*(fetch(cluster) for cluster in clusters))

@@ -1574,6 +1574,8 @@ async def test_submit_picks_the_allocation_that_starts_first(
     # Only one job is actually queued.
     assert len(submitted) == 1
     assert "--account=def-bengioy" in submitted[0]
+    # The submitted job carries the start time Slurm estimated for it, as its comment.
+    assert "--comment=cluv estimated start: 2026-01-01T10:00:00Z" in submitted[0]
     # The allocation that was used is saved with the job, along with the flags cluv adds to it.
     assert returned_job.sbatch_args == {
         "time": "1:00:00",

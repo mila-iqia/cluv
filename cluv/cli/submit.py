@@ -285,7 +285,9 @@ async def submit_earliest_starting_job(
     """Sync every cluster, ask `sbatch --test-only` when each submission would start, and submit
     only the one that would start the earliest.
 
-    With a single submission there is nothing to compare, so it is submitted right after the sync.
+    With a single submission there is nothing to compare, so it is submitted right after the sync,
+    without an estimate. Otherwise, the submitted job gets its estimate as its Slurm comment (see
+    `add_start_time_comment`).
     If submitting the earliest one fails, the next earliest is tried, and so on. Submissions whose
     start time couldn't be read from the `--test-only` output come last.
 
@@ -321,7 +323,9 @@ async def submit_earliest_starting_job(
     for row in candidates:
         row.state = "SUBMITTING"
         try:
-            row.job = await submit_job(row.job, row.log_path)
+            row.job = await submit_job(
+                add_start_time_comment(row.job, row.start_time), row.log_path
+            )
         except JobSubmissionFailed as err:
             row.error = err
             row.state = "FAILED"
@@ -409,6 +413,27 @@ def get_test_only_command(sbatch_command: str) -> str:
     """
     assert "sbatch --parsable " in sbatch_command, sbatch_command
     return sbatch_command.replace("sbatch --parsable ", "TZ=UTC sbatch --test-only ", 1)
+
+
+def add_start_time_comment(
+    submission: Submission, start_time: datetime.datetime | None
+) -> Submission:
+    """Make the job's Slurm comment the start time that `sbatch --test-only` estimated, so it can
+    be read later with e.g. `squeue --format=%k` or `scontrol show job`.
+
+    The comment is ``cluv estimated start: <time>``, where ``<time>`` is in ISO 8601 format and in
+    UTC (the trailing ``Z``), e.g. ``cluv estimated start: 2026-09-16T12:10:41Z``: the same instant
+    whichever cluster (and timezone) the job ends up on.
+
+    The submission is left as is when there is no estimate, or when the user set their own comment.
+    """
+    if start_time is None or "comment" in submission.sbatch_args:
+        return submission
+    comment = f"--comment=cluv estimated start: {start_time:%Y-%m-%dT%H:%M:%SZ}"
+    sbatch_command = submission.sbatch_command.replace(
+        "sbatch --parsable ", f"sbatch --parsable {double_quote(comment)} ", 1
+    )
+    return dataclasses.replace(submission, sbatch_command=sbatch_command)
 
 
 def parse_test_only_start_time(output: str) -> datetime.datetime | None:

@@ -38,8 +38,19 @@ syncs the project to all of them.
 [`sbatch --test-only`](https://slurm.schedmd.com/sbatch.html#OPT_test-only), which validates the
 job and estimates when it would start, without queuing it. A submission that Slurm rejects is
 dropped.
-3. cluv submits only the one that would start the earliest. If that submission fails, the next
-earliest is tried.
+3. cluv submits only the one that would start the earliest, with that estimate as its Slurm
+comment (unless you set a `comment` yourself).
+
+The comment has the format `cluv estimated start: <YYYY-MM-DDTHH:MM:SS>Z`. The time is always in
+UTC, as the trailing `Z` says, whatever the timezone of the cluster or of your machine (unlike the
+table below, which shows it in your local timezone). Read it back with
+`squeue --me --format="%i %k"` or `scontrol show job <job_id>`:
+
+```console
+$ squeue --me --format="%i %k"
+JOBID COMMENT
+4522 cluv estimated start: 2026-12-09T15:02:00Z
+```
 
 A live table tracks every candidate while this happens:
 

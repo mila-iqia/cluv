@@ -19,6 +19,7 @@ import cluv.slurm
 import cluv.utils
 from cluv.cli.init_utils import cluster_checks
 from cluv.cli.submit import (
+    ClusterSyncFailed,
     JobSubmissionFailed,
     SubmissionProgress,
     add_cluv_sbatch_args,
@@ -33,6 +34,7 @@ from cluv.cli.submit import (
     merge_sbatch_args,
     submit,
     submit_earliest_starting_job,
+    sync_and_estimate_start_times,
 )
 from cluv.cli.submit_utils.chunking import CHUNK_SIZE, apply_chunking
 from cluv.config import (
@@ -1729,6 +1731,46 @@ async def test_submit_first_skips_a_cluster_that_rejects_the_job(
     assert isinstance(rows["unreachable"][0].error, JobSubmissionFailed)
     assert "Connection refused" in (tmp_path / "unreachable.txt").read_text()
     assert rows["unknown"][0].state == "SKIPPED"
+
+
+async def test_submit_first_skips_a_cluster_that_fails_to_sync(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A cluster that fails to sync is marked failed (so it doesn't race), with the traceback in
+    its log and the log's path in its error."""
+
+    async def failing_sync(_: Remote, **kwargs):
+        raise OSError("ssh: connect to host broken: Connection refused")
+
+    monkeypatch.setattr(cluv.cli.submit, "sync_per_cluster_part", failing_sync)
+    submission = cluv.cache.Submission(
+        cluster="broken",
+        remote=None,
+        job_script=Path("job.sh"),
+        sbatch_args={},
+        program_args=[],
+        sbatch_command="sbatch job.sh",
+        n_chunks=None,
+        git_commit="deadbeef",
+    )
+    row = SubmissionProgress(job=submission, log_path=tmp_path / "broken.txt")
+
+    await sync_and_estimate_start_times(
+        "broken",
+        remote=Remote(hostname="broken"),
+        job_submissions=[row],
+        estimate=True,
+        _skip_sync=False,
+        sync_datasets=False,
+        fetch_results=False,
+    )
+
+    assert row.state == "FAILED (unable to sync)"
+    assert isinstance(row.error, ClusterSyncFailed)
+    assert str(row.log_path) in str(row.error)
+    log = row.log_path.read_text()
+    assert "Traceback" in log
+    assert "Connection refused" in log
 
 
 def test_submit_exits_nonzero_when_every_submission_fails(

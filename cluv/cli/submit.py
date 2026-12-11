@@ -359,9 +359,12 @@ async def sync_and_estimate_start_times(
                     remote, sync_datasets=sync_datasets, sync_results=fetch_results
                 )
         except Exception as exc:
-            console.log(f"Failed to sync with cluster {cluster}: {exc}")
+            # Every submission's log has the traceback: point to the first one.
+            console.log(
+                f"Failed to sync with cluster {cluster}: {exc} (see {job_submissions[0].log_path})"
+            )
             for job_submission in job_submissions:
-                job_submission.error = ClusterSyncFailed(str(exc))
+                job_submission.error = ClusterSyncFailed(f"{exc} (see {job_submission.log_path})")
                 job_submission.state = "FAILED (unable to sync)"
             return
 

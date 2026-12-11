@@ -93,7 +93,7 @@ def has_job(submission_progress: SubmissionProgress) -> typing.TypeGuard[Submiss
 def _state_style(state: JobState) -> str:
     if state.startswith(("SUBMITTED", "SKIPPED")):
         return "green"
-    if state.startswith(("SYNCING", "SYNCED", "TESTING", "TESTED", "SUBMITTING")):
+    if state.startswith(("SYNCING", "TESTING", "TESTED", "SUBMITTING")):
         return "yellow"
     return "red"
 
@@ -284,8 +284,7 @@ async def submit_earliest_starting_job(
     """Sync every cluster, ask `sbatch --test-only` when each submission would start, and submit
     only the one that would start the earliest.
 
-    With a single submission there is nothing to compare, so it is submitted right after the sync,
-    without an estimate. Otherwise, the submitted job gets its estimate as its Slurm comment.
+    The submitted job gets its estimate as its Slurm comment, even when it is the only submission.
     Submissions whose start time couldn't be read from the `--test-only` output are only picked
     if no other submission has an estimate.
 
@@ -301,7 +300,6 @@ async def submit_earliest_starting_job(
                 cluster_name,
                 remote=cluster_to_remote[cluster_name],
                 job_submissions=cluster_job_submissions,
-                estimate=len(all_submissions) > 1,
                 _skip_sync=_skip_sync,
                 sync_datasets=sync_datasets,
                 fetch_results=fetch_results,
@@ -343,12 +341,11 @@ async def sync_and_estimate_start_times(
     remote: Remote | None,
     job_submissions: list[SubmissionProgress[Submission]],
     *,
-    estimate: bool,
     _skip_sync: bool,
     sync_datasets: bool,
     fetch_results: bool,
 ) -> None:
-    """Sync one cluster, then estimate when each of its submissions would start (if `estimate`).
+    """Sync one cluster, then estimate when each of its submissions would start.
 
     NOTE: This modifies the job submissions in-place: on failure, their `error` is set.
     """
@@ -368,10 +365,6 @@ async def sync_and_estimate_start_times(
                 job_submission.state = "FAILED (unable to sync)"
             return
 
-    if not estimate:
-        for job_submission in job_submissions:
-            job_submission.state = "SYNCED"
-        return
     for job_submission in job_submissions:
         job_submission.state = "TESTING"
     await asyncio.gather(*(estimate_start_time(row) for row in job_submissions))

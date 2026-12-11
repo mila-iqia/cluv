@@ -1403,6 +1403,8 @@ async def test_can_submit_on_current_cluster(
         assert (
             "ssh" not in full_command
         )  # Should not SSH since we're submitting to the current cluster.
+        if "sbatch --test-only" in full_command:
+            return would_start_at("2026-01-01T10:00:00")
         if "sbatch --parsable" in full_command:
             assert " ".join(program_args) in full_command
             assert all(sbatch_arg in full_command for sbatch_arg in sbatch_args)
@@ -1466,6 +1468,8 @@ async def test_parsable_prints_only_the_job_id_on_stdout(
         program_and_args: tuple[str, ...], **kwargs
     ) -> subprocess.CompletedProcess[str]:
         full_command = shlex.join(program_and_args)
+        if "sbatch --test-only" in full_command:
+            return would_start_at("2026-01-01T10:00:00")
         if "sbatch --parsable" in full_command:
             return subprocess.CompletedProcess(
                 program_and_args, returncode=0, stdout=f"{jobid}", stderr=""
@@ -1754,7 +1758,6 @@ async def test_submit_first_skips_a_cluster_that_fails_to_sync(
         "broken",
         remote=Remote(hostname="broken"),
         job_submissions=[row],
-        estimate=True,
         _skip_sync=False,
         sync_datasets=False,
         fetch_results=False,

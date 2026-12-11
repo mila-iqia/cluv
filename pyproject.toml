@@ -150,6 +150,9 @@ cluster_link = "https://docs.mila.quebec/technical_reference/clusters/mila/"
 # Overrides specific to the Mila cluster.
 env = { UV_OFFLINE = "0", WANDB_MODE = "online" }
 
+[tool.cluv.clusters.lynx]
+cluster_link = "https://docs.mila.quebec/technical_reference/clusters/lynx/"
+
 [tool.cluv.clusters.tamia]
 cluster_link = "https://docs.alliancecan.ca/wiki/TamIA"
 # TamIA allocates whole nodes, which the default job script doesn't ask for.

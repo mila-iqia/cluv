@@ -19,7 +19,7 @@ from rich.text import Text
 from cluv.cache import DisabledCluster, get_disabled_clusters
 from cluv.cli.disable import format_remaining
 from cluv.cli.init_utils.template import (
-    MILA_CLUSTER,
+    MILA_CLUSTERS,
     get_cluster_names,
     get_home_project_dir,
     load_cluv_config_template,
@@ -284,7 +284,9 @@ async def check_on_cluster(config: CluvConfig, cluster: str, project_root: Path)
             f"{cluster} may have a problem, such as a file system that doesn't answer: run "
             "`cluv init` again later"
         ]
-        if cluster != MILA_CLUSTER and cluster in get_cluster_names(load_cluv_config_template()):
+        if cluster not in MILA_CLUSTERS and cluster in get_cluster_names(
+            load_cluv_config_template()
+        ):
             hints.append(f"see the status of the Alliance clusters: {ALLIANCE_STATUS_URL}")
         return [
             Check(
@@ -382,8 +384,8 @@ async def check_accounts(remote: Remote, cluster_config: ClusterConfig) -> Check
             hint = f"you also have {', '.join(others)}. To use all your accounts, set {where}:"
             return Check(Status.OK, message, (hint,), suggestion)
         return Check(Status.OK, message)
-    if cluster == MILA_CLUSTER:
-        return Check(Status.OK, "no Slurm account set (usually not needed on the Mila cluster)")
+    if cluster in MILA_CLUSTERS:
+        return Check(Status.OK, "no Slurm account set (usually not needed on the Mila clusters)")
     if len(user_accounts) == 1:
         return Check(
             Status.OK, f"no Slurm account set (Slurm uses your only account, {user_accounts[0]})"

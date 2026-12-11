@@ -12,7 +12,8 @@ from pathlib import Path
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 # Repository root when running cluv from a source checkout.
 REPO_ROOT = Path(__file__).resolve().parents[3]
-MILA_CLUSTER = "mila"
+# The clusters run by Mila (not the Alliance), where jobs usually don't need a Slurm account.
+MILA_CLUSTERS = ("mila", "lynx")
 
 
 def load_cluv_config_template() -> str:

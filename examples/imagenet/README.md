@@ -9,8 +9,8 @@ script on the command line.
 ```bash
 cd examples/imagenet
 
-cluv login                              # establish the SSH connections
-cluv sync mila tamia rorqual fir nibi   # replicate the project and build the virtualenv
+cluv login                                   # establish the SSH connections
+cluv sync mila lynx tamia rorqual fir nibi   # replicate the project and build the virtualenv
 
 # Smoke test on fake data, so no ImageNet archives are needed:
 cluv submit tamia --time=0:20:00 -- python main.py --use_fake_data --epochs=1 \
@@ -20,8 +20,8 @@ cluv submit tamia --time=0:20:00 -- python main.py --use_fake_data --epochs=1 \
 cluv submit mila -- python main.py --epochs=1 --limit_train_samples=100_000 \
     --limit_val_samples=10_000 --batch_size=256 --use_amp
 
-cluv sync mila                          # pull the results back into logs/
-scripts/sync_wandb.sh                   # upload any offline W&B runs to wandb.ai
+cluv sync mila                               # pull the results back into logs/
+scripts/sync_wandb.sh                        # upload any offline W&B runs to wandb.ai
 ```
 
 A real run needs the ILSVRC2012 archives (`ILSVRC2012_img_train.tar`, `ILSVRC2012_img_val.tar`,

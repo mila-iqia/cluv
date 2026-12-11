@@ -10,7 +10,7 @@ import questionary
 
 from cluv.cli.init_utils.cluster_checks import Status, check_clusters, has_ssh_entry
 from cluv.cli.init_utils.template import (
-    MILA_CLUSTER,
+    MILA_CLUSTERS,
     PACKAGE_ROOT,
     REPO_ROOT,
     get_cluster_name,
@@ -225,11 +225,11 @@ def default_answers(template: str, project_name: str) -> InitAnswers:
 
     The clusters are those with a `Host` entry in ~/.ssh/config, since cluv connects to a cluster
     with `ssh <cluster>`. When none of the clusters has an entry, all the clusters are kept. The
-    user is assumed to have access to the Mila cluster when it is one of these clusters.
+    user is assumed to have access to the Mila cluster when one of these clusters is run by Mila.
     """
     all_clusters = get_cluster_names(template)
     clusters = [cluster for cluster in all_clusters if has_ssh_entry(cluster)] or all_clusters
-    mila_access = MILA_CLUSTER in clusters
+    mila_access = any(cluster in MILA_CLUSTERS for cluster in clusters)
     return InitAnswers(
         clusters=clusters,
         results_path=f"$SCRATCH/logs/{project_name}",
@@ -266,7 +266,7 @@ def ask_questions(
     ).unsafe_ask()
 
     def selected_by_default(cluster: str) -> bool:
-        if cluster == MILA_CLUSTER:
+        if cluster in MILA_CLUSTERS:
             return answers.mila_access
         return cluster in defaults.clusters
 
@@ -285,8 +285,8 @@ def ask_questions(
     # on Narval differ from those on the other DRAC clusters.
     groups: dict[tuple[str, str], list[str]] = {}
     for cluster in answers.clusters:
-        # Jobs on the Mila cluster usually don't need an account, so no question asks for one.
-        if cluster != MILA_CLUSTER:
+        # Jobs on the Mila clusters usually don't need an account, so no question asks for one.
+        if cluster not in MILA_CLUSTERS:
             default = ", ".join(default_accounts[cluster])
             groups.setdefault((_cluster_kind(cluster), default), []).append(cluster)
     answers.accounts = {}
@@ -376,9 +376,9 @@ def make_cluv_config(template: str, answers: InitAnswers, scratch_project_dir: s
         if project_in_scratch:
             section = _remove_project_dir(section)
         accounts = answers.accounts.get(cluster, []) if selected else default_accounts[cluster]
-        if not selected and not accounts and cluster != MILA_CLUSTER:
+        if not selected and not accounts and cluster not in MILA_CLUSTERS:
             # An example account shows where to write the user's account before uncommenting the
-            # cluster. Jobs on the Mila cluster usually don't need an account.
+            # cluster. Jobs on the Mila clusters usually don't need an account.
             accounts = [_example_account(cluster)]
         # Only rewritten when the accounts changed, to keep the comment of the template's line.
         if accounts != _accounts(section):
@@ -518,7 +518,7 @@ def _default_accounts(
 
 
 def _cluster_kind(cluster: str) -> str:
-    """The kind of a cluster other than Mila: "PAICE" or "DRAC"."""
+    """The kind of a cluster not run by Mila: "PAICE" or "DRAC"."""
     return "PAICE" if cluster in PAICE_CLUSTERS else "DRAC"
 
 
@@ -565,9 +565,17 @@ def _remove_project_dir(section: list[str]) -> list[str]:
 def _set_accounts(section: list[str], accounts: list[str]) -> list[str]:
     """Replaces the Slurm accounts in the section of a cluster.
 
-    The template's `sbatch_args` of the clusters only set accounts, so these lines are replaced.
+    The template's `sbatch_args` of the clusters only set accounts, so these lines are replaced,
+    along with the comments about them, at the end of the line or on the lines right above it.
     """
-    section = [line for line in section if not line.startswith("sbatch_args = ")]
+    kept: list[str] = []
+    for line in section:
+        if line.startswith("sbatch_args = "):
+            while kept and kept[-1].startswith("#"):
+                kept.pop()
+        else:
+            kept.append(line)
+    section = kept
     if accounts:
         # Under the header and the `cluster_link` line.
         section.insert(2, get_sbatch_args_line(accounts))

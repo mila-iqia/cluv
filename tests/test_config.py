@@ -395,7 +395,7 @@ class TestRealProjectConfig:
         root_dir = pytestconfig.rootpath
         cfg = load_cluv_config(root_dir / "pyproject.toml")
         assert cfg is not None
-        assert set(cfg.clusters_names) == set(DRAC_CLUSTERS + ["mila"])
+        assert set(cfg.clusters_names) == set(DRAC_CLUSTERS + ["mila", "lynx"])
 
     @pytest.mark.parametrize("example", ["imagenet", "hydra_example"])
     def test_example_job_scripts_exist(self, pytestconfig, example: str) -> None:

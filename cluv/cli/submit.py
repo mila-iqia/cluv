@@ -265,8 +265,7 @@ async def submit(
         console.print(
             f"Successfully submitted job {job.job_id} on cluster {job.cluster}.\n"
             f"Use `ssh {job.cluster} \"bash --login -c 'sacct -j {job.job_id}'\"` to view its"
-            f" status, and `cluv sync"
-            f" {job.cluster}` to fetch results once it is complete.",
+            f" status, and `cluv sync {job.cluster}` to fetch results once it is complete.",
             style="green",
         )
 
@@ -286,15 +285,12 @@ async def submit_earliest_starting_job(
     only the one that would start the earliest.
 
     With a single submission there is nothing to compare, so it is submitted right after the sync,
-    without an estimate. Otherwise, the submitted job gets its estimate as its Slurm comment (see
-    `add_start_time_comment`).
-    If submitting the earliest one fails, the next earliest is tried, and so on. Submissions whose
-    start time couldn't be read from the `--test-only` output come last.
+    without an estimate. Otherwise, the submitted job gets its estimate as its Slurm comment.
+    Submissions whose start time couldn't be read from the `--test-only` output are only picked
+    if no other submission has an estimate.
 
-    Mutates the job submissions in place with their state, estimated start time and, for the one
-    that gets submitted, its job, so a live display can render them at any point.
-
-    Returns the submission that was submitted, or None if every submission failed.
+    Returns the submission that was submitted, or None if it failed or every submission was
+    rejected.
     """
     # Need one remote for each cluster that has job submissions.
     assert set(cluster_to_remote.keys()) >= set(cluster_to_job_submissions.keys())
@@ -313,28 +309,33 @@ async def submit_earliest_starting_job(
             for cluster_name, cluster_job_submissions in cluster_to_job_submissions.items()
         )
     )
+
+    # Keep only submissions that were accepted by Slurm
+    candidates = [row for row in all_submissions if row.error is None]
+    if not candidates:
+        return None
+
     never = datetime.datetime.max.replace(tzinfo=datetime.UTC)
-    candidates = sorted(
-        (row for row in all_submissions if row.error is None),
-        key=lambda row: row.start_time or never,
-    )
+    earliest = min(candidates, key=lambda row: row.start_time or never)
+    earliest.state = "SUBMITTING"
+
     for row in candidates:
-        row.state = "SKIPPED"
-    for row in candidates:
-        row.state = "SUBMITTING"
-        try:
-            row.job = await submit_job(
-                add_start_time_comment(row.job, row.start_time), row.log_path
-            )
-        except JobSubmissionFailed as err:
-            row.error = err
-            row.state = "FAILED"
-            console.log(f"[red]{err}[/red]")
-            continue
-        row.state = "SUBMITTED"
-        assert has_job(row)
-        return row
-    return None
+        if row is not earliest:
+            row.state = "SKIPPED"
+
+    try:
+        earliest.job = await submit_job(
+            add_start_time_comment(earliest.job, earliest.start_time), earliest.log_path
+        )
+    except JobSubmissionFailed as err:
+        earliest.error = err
+        earliest.state = "FAILED"
+        console.log(f"[red]{err}[/red]")
+        return None
+
+    earliest.state = "SUBMITTED"
+    assert has_job(earliest)
+    return earliest
 
 
 async def sync_and_estimate_start_times(
@@ -429,9 +430,10 @@ def add_start_time_comment(
     """
     if start_time is None or "comment" in submission.sbatch_args:
         return submission
-    comment = f"--comment=cluv estimated start: {start_time:%Y-%m-%dT%H:%M:%SZ}"
+
     sbatch_command = submission.sbatch_command.replace(
-        "sbatch --parsable ", f"sbatch --parsable {double_quote(comment)} ", 1
+        "sbatch --parsable ",
+        f'sbatch --parsable --comment="start_estimate: {start_time:%Y-%m-%dT%H:%M:%SZ}" ',
     )
     return dataclasses.replace(submission, sbatch_command=sbatch_command)
 

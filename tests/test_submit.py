@@ -1618,14 +1618,13 @@ async def test_submit_first_considers_current_cluster(
     mock_current_cluster: str,
     cluv_project_dir: Path,
     starts_first_on_current_cluster: bool,
-    fixed_ssh_options: None,
 ) -> None:
     """Test that `submit(cluster="first", ...)` also considers the current cluster as an option,
     and submits only to the cluster where `sbatch --test-only` says the job would start first."""
     monkeypatch.setattr(
         cluv.cli.submit, ensure_clean_git_state.__name__, lambda **kwargs: "dummy_git_commit"
     )
-    other_cluster = "mila" if mock_current_cluster != "mila" else "tamia"
+    other_cluster = "tamia" if mock_current_cluster == "mila" else "mila"
     this_cluster_jobid = 123
     other_cluster_jobid = 456
     early, late = "2026-01-01T10:00:00", "2026-01-01T12:00:00"

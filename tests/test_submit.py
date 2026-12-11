@@ -1374,6 +1374,7 @@ async def test_can_submit_on_current_cluster(
     monkeypatch: pytest.MonkeyPatch,
     mock_current_cluster: str,
     cluv_project_dir: Path,
+    no_active_remotes,
 ) -> None:
     dummy_commit = "dummy_git_commit"
     monkeypatch.setattr(
@@ -1446,6 +1447,7 @@ async def test_parsable_prints_only_the_job_id_on_stdout(
     monkeypatch: pytest.MonkeyPatch,
     mock_current_cluster: str,
     cluv_project_dir: Path,
+    no_active_remotes,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """With `--parsable`, stdout must carry nothing but the job id: logs, the live jobs table
@@ -1501,15 +1503,11 @@ async def test_parsable_prints_only_the_job_id_on_stdout(
     assert captured.out == f"{jobid}\n"
 
 
-def _test_only_result(program_and_args: tuple[str, ...], start: str):
-    """What `sbatch --test-only` prints (on stderr) for a job that would start at `start`."""
-    return subprocess.CompletedProcess(
-        program_and_args,
-        returncode=0,
-        stdout="",
-        stderr=f"sbatch: Job 42 to start at {start} using 1 processors on nodes cn-a001 in "
-        "partition main",
-    )
+def would_start_at(start: str) -> subprocess.CompletedProcess[str]:
+    """The result of `sbatch --test-only` for a job that would start at `start` (it says so on
+    stderr)."""
+    stderr = f"sbatch: Job 42 to start at {start} using 1 processors on nodes cn-a001"
+    return subprocess.CompletedProcess((), returncode=0, stdout="", stderr=stderr)
 
 
 async def test_submit_picks_the_allocation_that_starts_first(
@@ -1542,7 +1540,7 @@ async def test_submit_picks_the_allocation_that_starts_first(
         if "sbatch --test-only" in command:
             # The `def-` allocation would start sooner than the `rrg-` one.
             start = "2026-01-02" if "--account=rrg-bengioy-ad" in command else "2026-01-01"
-            return _test_only_result(program_and_args, f"{start}T10:00:00")
+            return would_start_at(f"{start}T10:00:00")
         submitted.append(command)
         return subprocess.CompletedProcess(program_and_args, 0, stdout="222", stderr="")
 
@@ -1619,7 +1617,7 @@ async def test_submit_first_considers_current_cluster(
         cluster = other_cluster if program_and_args[0] == "ssh" else mock_current_cluster
         if "sbatch --test-only" in shlex.join(program_and_args):
             start = "10:00" if cluster == winner else "12:00"
-            return _test_only_result(program_and_args, f"2026-01-01T{start}:00")
+            return would_start_at(f"2026-01-01T{start}:00")
         submitted_on.append(cluster)
         return subprocess.CompletedProcess(program_and_args, 0, stdout="123", stderr="")
 
@@ -1637,6 +1635,22 @@ async def test_submit_first_considers_current_cluster(
 
     assert job and job.cluster == winner
     assert submitted_on == [winner]
+
+
+def _local_submission(cluster: str, tmp_path: Path) -> SubmissionProgress:
+    """A submission to `cluster`, run locally, whose `sbatch` command ends with the cluster's name
+    (in place of the job script) so that a fake `run` can tell the submissions apart."""
+    submission = cluv.cache.Submission(
+        cluster=cluster,
+        remote=None,
+        job_script=Path("job.sh"),
+        sbatch_args={},
+        program_args=[],
+        sbatch_command=f"sbatch --parsable {cluster}",
+        n_chunks=None,
+        git_commit="deadbeef",
+    )
+    return SubmissionProgress(job=submission, log_path=tmp_path / f"{cluster}.txt")
 
 
 @pytest.mark.parametrize(
@@ -1662,29 +1676,13 @@ async def test_submit_first_skips_a_cluster_that_rejects_the_job(
     """A submission that `sbatch --test-only` rejects (or that can't be tested at all, e.g. its
     cluster is unreachable) is never submitted, even if it is the only other option, and one
     whose start time can't be read is only used as a last resort."""
-    rows = {
-        cluster: SubmissionProgress(
-            job=cluv.cache.Submission(
-                cluster=cluster,
-                remote=None,
-                job_script=Path("job.sh"),
-                sbatch_args={},
-                program_args=[],
-                # The cluster name stands in for the job script, so `fake_run` can tell them apart.
-                sbatch_command=f"sbatch --parsable {cluster}",
-                n_chunks=None,
-                git_commit="deadbeef",
-            ),
-            log_path=tmp_path / f"{cluster}.txt",
-        )
-        for cluster in ("bad", "late")
-    }
+    rows = {cluster: _local_submission(cluster, tmp_path) for cluster in ("bad", "late")}
 
     async def fake_run(program_and_args: tuple[str, ...], **kwargs):
         if "--test-only" not in program_and_args:
             return subprocess.CompletedProcess(program_and_args, 0, "7", "")
         if program_and_args[-1] == "late":
-            return _test_only_result(program_and_args, "2030-01-01T00:00:00")
+            return would_start_at("2030-01-01T00:00:00")
         if isinstance(test_only_result, Exception):
             raise test_only_result
         return test_only_result
@@ -1702,6 +1700,32 @@ async def test_submit_first_skips_a_cluster_that_rejects_the_job(
     assert winner is rows["late"]
     assert rows["bad"].state == expected_state
     assert logged in rows["bad"].log_path.read_text()
+
+
+async def test_submit_first_returns_none_when_every_submission_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """When `sbatch --test-only` rejects every submission, none of them is submitted."""
+    rows = {cluster: _local_submission(cluster, tmp_path) for cluster in ("mila", "tamia")}
+    commands: list[tuple[str, ...]] = []
+
+    async def fake_run(program_and_args: tuple[str, ...], **kwargs):
+        commands.append(program_and_args)
+        return subprocess.CompletedProcess(program_and_args, 1, "", "sbatch: error: nope")
+
+    monkeypatch.setattr(cluv.cli.submit, cluv.remote.run.__name__, fake_run)
+
+    winner = await submit_earliest_starting_job(
+        {cluster: [row] for cluster, row in rows.items()},
+        cluster_to_remote=dict.fromkeys(rows),
+        _skip_sync=True,
+        sync_datasets=False,
+        fetch_results=False,
+    )
+
+    assert winner is None
+    assert [row.state for row in rows.values()] == ["REJECTED", "REJECTED"]
+    assert all("--test-only" in command for command in commands)
 
 
 async def test_submit_first_skips_a_cluster_that_fails_to_sync(

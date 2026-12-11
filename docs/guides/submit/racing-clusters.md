@@ -57,31 +57,24 @@ A live table tracks every candidate while this happens:
 ```console
 $ cluv submit first scripts/job.sh -- python main.py --lr 0.01
                                          Submitting jobs...
-┏━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃ Cluster ┃ Job ID ┃ Status    ┃ Estimated start             ┃ Command                                 ┃
-┡━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
-│ mila    │ -      │ SKIPPED   │ 2026-12-09 14:30 (in 4h28m) │ bash --login -c '(...) --gpus=1 --      │
-│         │        │           │                             │ python main.py'                         │
-│ narval  │ 4522   │ SUBMITTED │ 2026-12-09 10:02 (now)      │ bash --login -c '(...) --gpus=1 --      │
-│         │        │           │                             │ python main.py'                         │
-└─────────┴────────┴───────────┴─────────────────────────────┴─────────────────────────────────────────┘
+┏━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Cluster ┃ Job ID ┃ Status    ┃ Estimated start  ┃ Command                                            ┃
+┡━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ mila    │ -      │ SKIPPED   │ 2026-12-09 14:30 │ bash --login -c '(...) --gpus=1 -- python main.py' │
+│ narval  │ 4522   │ SUBMITTED │ 2026-12-09 10:02 │ bash --login -c '(...) --gpus=1 -- python main.py' │
+└─────────┴────────┴───────────┴──────────────────┴────────────────────────────────────────────────────┘
 Successfully submitted job 4522 on cluster narval.
 ```
 
-The estimated start times are shown in your local timezone, with how long until each one. cluv has
-`sbatch` print them in UTC, so that clusters in different timezones can be compared. Once the job is
-submitted, cluv reports which cluster it landed on (`narval` here) exactly as it would for a normal
-single-cluster submission. You can then use `cluv sync` to fetch results from that cluster, once
-the job is done.
+The estimated start times are shown in your local timezone (cluv has `sbatch` print them in UTC,
+so that clusters in different timezones can be compared). Once the job is submitted, cluv reports
+which cluster it landed on (`narval` here) exactly as it would for a normal single-cluster
+submission. You can then use `cluv sync` to fetch results from that cluster, once the job is done.
 
 !!! note
       The start time is only Slurm's estimate at submission time: it changes as other jobs finish
       early or new jobs with a higher priority arrive. A candidate whose start time can't be read
       from the `sbatch --test-only` output is only used if no other candidate has one.
-
-!!! warning
-      The time estimate is only a rough prediction based on the cluster's scheduler. It can be off
-      by minutes or even hours, especially if the cluster is very busy.
 
 ## Scripting against the result
 

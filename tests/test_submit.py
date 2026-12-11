@@ -1773,23 +1773,6 @@ async def test_submit_first_skips_a_cluster_that_fails_to_sync(
     assert "Connection refused" in log
 
 
-@pytest.mark.parametrize(
-    ("start_time", "expected_suffix"),
-    [
-        (None, "-"),
-        ("2026-01-01T10:00:30+00:00", "(now)"),
-        ("2026-01-01T09:00:00+00:00", "(now)"),
-        ("2026-01-01T14:28:00+00:00", "(in 4h28m)"),
-        ("2026-01-03T13:00:00+00:00", "(in 2d03h)"),
-    ],
-)
-def test_format_start_time(start_time: str | None, expected_suffix: str) -> None:
-    """The estimated start also says how long until it, or "now" if it's (about) already there."""
-    now = datetime.datetime(2026, 1, 1, 10, tzinfo=datetime.UTC)
-    start = datetime.datetime.fromisoformat(start_time) if start_time else None
-    assert format_start_time(start, now=now).endswith(expected_suffix)
-
-
 def test_submit_exits_nonzero_when_every_submission_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

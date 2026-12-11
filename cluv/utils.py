@@ -6,7 +6,6 @@ import socket
 import sys
 from collections.abc import Iterator, Sequence
 from contextvars import ContextVar
-from datetime import timedelta
 from pathlib import Path
 from typing import Awaitable, Literal, Protocol, TypeVar, overload
 
@@ -111,29 +110,3 @@ async def gather_dict(
     awaitables_list = list(awaitables_dict.values())
     results_list = await asyncio.gather(*awaitables_list, return_exceptions=return_exceptions)
     return dict(zip(keys, results_list))
-
-
-def format_duration(duration: timedelta | None) -> str:
-    """Format a duration compactly, with its two largest units.
-
-    >>> format_duration(timedelta(days=2, hours=3, minutes=4))
-    '2d03h'
-    >>> format_duration(timedelta(hours=4, minutes=28))
-    '4h28m'
-    >>> format_duration(timedelta(minutes=12, seconds=5))
-    '12m05s'
-    """
-    if duration is None:
-        return ""
-
-    d, rem = divmod(int(duration.total_seconds()), 86400)
-    h, rem = divmod(rem, 3600)
-    m, s = divmod(rem, 60)
-
-    if d:
-        return f"{d}d{h:02d}h"
-    elif h:
-        return f"{h}h{m:02d}m"
-    elif m:
-        return f"{m}m{s:02d}s"
-    return f"{s}s"

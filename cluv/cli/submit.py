@@ -31,7 +31,7 @@ from cluv.cli.sync import (
 from cluv.config import ClusterConfig, find_pyproject, get_cluv_config
 from cluv.remote import Remote, command_log_files, run
 from cluv.sbatch_args import SbatchArgs, sbatch_args_from_list, sbatch_args_to_list
-from cluv.utils import console, format_duration, gather_dict, set_context
+from cluv.utils import console, gather_dict, set_context
 
 logger = logging.getLogger(__name__)
 
@@ -150,21 +150,14 @@ def render_job_table(
                 job_row.cluster,
                 str(job_row.job_id) if job_row.job_id is not None else "-",
                 rich.text.Text(job_row.state, style=_state_style(job_row.state)),
-                format_start_time(job_row.start_time),
+                (
+                    job_row.start_time.astimezone().strftime("%Y-%m-%d %H:%M")
+                    if job_row.start_time
+                    else "-"
+                ),
                 _command_and_log_cell(job_row),
             )
     return table
-
-
-def format_start_time(
-    start_time: datetime.datetime | None, now: datetime.datetime | None = None
-) -> str:
-    """Format an estimated start time in the local timezone, with how long until it."""
-    if start_time is None:
-        return "-"
-    until = start_time - (now or datetime.datetime.now(datetime.UTC))
-    when = "now" if until < datetime.timedelta(minutes=1) else f"in {format_duration(until)}"
-    return f"{start_time.astimezone():%Y-%m-%d %H:%M} ({when})"
 
 
 async def submit(

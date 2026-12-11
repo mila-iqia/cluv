@@ -330,7 +330,7 @@ async def submit_earliest_starting_job(
     except JobSubmissionFailed as err:
         earliest.error = err
         earliest.state = "FAILED"
-        console.log(f"[red]{err}[/red]")
+        console.log(err, style="red")
         return None
 
     earliest.state = "SUBMITTED"
@@ -378,11 +378,23 @@ async def estimate_start_time(row: SubmissionProgress[Submission]) -> None:
     """Ask `sbatch --test-only` when `row`'s job would start, without queuing it.
 
     Sets `row.start_time` (None if the output can't be parsed), or `row.error` if Slurm rejects
-    the job. This is done quietly: the full command and its output only go to `row.log_path`.
+    the job or the command can't be run (e.g. the cluster became unreachable). This is done
+    quietly: the full command and its output only go to `row.log_path`.
     """
-    result = await run_sbatch_command(
-        row.job, get_test_only_command(row.job.sbatch_command), warn=True, quiet=True
-    )
+    try:
+        result = await run_sbatch_command(
+            row.job, get_test_only_command(row.job.sbatch_command), warn=True, quiet=True
+        )
+    except Exception as exc:
+        with row.log_path.open("a") as f:
+            f.write(f"\n--- sbatch --test-only ---\n{traceback.format_exc()}")
+        row.error = JobSubmissionFailed(
+            f"Failed to run `sbatch --test-only` on cluster {row.cluster}: {exc} "
+            f"(see {row.log_path})"
+        )
+        row.state = "FAILED"
+        console.log(row.error, style="red")
+        return
     with row.log_path.open("a") as f:
         f.write(
             f"\n--- sbatch --test-only ---\nreturncode: {result.returncode}\n"
@@ -396,7 +408,7 @@ async def estimate_start_time(row: SubmissionProgress[Submission]) -> None:
             f"(see {row.log_path})"
         )
         row.state = "REJECTED"
-        console.log(f"[red]{row.error}[/red]")
+        console.log(row.error, style="red")
         return
     row.start_time = parse_test_only_start_time(result.stderr + result.stdout)
     row.state = "TESTED"
@@ -431,9 +443,9 @@ def add_start_time_comment(
     if start_time is None or "comment" in submission.sbatch_args or "C" in submission.sbatch_args:
         return submission
 
+    comment = f'"--comment=cluv estimated start: {start_time:%Y-%m-%dT%H:%M:%SZ}"'
     sbatch_command = submission.sbatch_command.replace(
-        "sbatch --parsable ",
-        f'sbatch --parsable --comment="start_estimate: {start_time:%Y-%m-%dT%H:%M:%SZ}" ',
+        "sbatch --parsable ", f"sbatch --parsable {comment} ", 1
     )
     return dataclasses.replace(submission, sbatch_command=sbatch_command)
 

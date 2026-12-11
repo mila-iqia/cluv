@@ -14,13 +14,12 @@ import cluv.__main__ as cluv_main
 import cluv.cache
 import cluv.cli.init
 import cluv.cli.submit
-import cluv.cli.submit_utils
-import cluv.cli.submit_utils.vram
 import cluv.remote
 import cluv.slurm
 import cluv.utils
 from cluv.cli.init_utils import cluster_checks
 from cluv.cli.submit import (
+    JobSubmissionFailed,
     SubmissionProgress,
     add_cluv_sbatch_args,
     build_submit_command,
@@ -1684,8 +1683,9 @@ async def test_submit_first_considers_current_cluster(
 async def test_submit_first_skips_a_cluster_that_rejects_the_job(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A submission that `sbatch --test-only` rejects is never submitted, even if it is the only
-    other option, and one whose start time can't be read is only used as a last resort."""
+    """A submission that `sbatch --test-only` rejects (or that can't be tested at all, e.g. its
+    cluster is unreachable) is never submitted, even if it is the only other option, and one
+    whose start time can't be read is only used as a last resort."""
 
     def _row(cluster: str) -> SubmissionProgress:
         submission = cluv.cache.Submission(
@@ -1703,6 +1703,8 @@ async def test_submit_first_skips_a_cluster_that_rejects_the_job(
     async def fake_run(program_and_args: tuple[str, ...], **kwargs):
         full_command = shlex.join(program_and_args)
         if "--test-only" in full_command:
+            if "--comment=unreachable" in full_command:
+                raise OSError("ssh: connect to host unreachable: Connection refused")
             if "--comment=rejecting" in full_command:
                 return subprocess.CompletedProcess(program_and_args, 1, "", "sbatch: error: nope")
             if "--comment=unknown" in full_command:
@@ -1711,7 +1713,7 @@ async def test_submit_first_skips_a_cluster_that_rejects_the_job(
         return subprocess.CompletedProcess(program_and_args, 0, "7", "")
 
     monkeypatch.setattr(cluv.cli.submit, cluv.remote.run.__name__, fake_run)
-    rows = {name: [_row(name)] for name in ("rejecting", "unknown", "late")}
+    rows = {name: [_row(name)] for name in ("unreachable", "rejecting", "unknown", "late")}
 
     winner = await submit_earliest_starting_job(
         rows,
@@ -1723,6 +1725,9 @@ async def test_submit_first_skips_a_cluster_that_rejects_the_job(
 
     assert winner is rows["late"][0]
     assert rows["rejecting"][0].state == "REJECTED"
+    assert rows["unreachable"][0].state == "FAILED"
+    assert isinstance(rows["unreachable"][0].error, JobSubmissionFailed)
+    assert "Connection refused" in (tmp_path / "unreachable.txt").read_text()
     assert rows["unknown"][0].state == "SKIPPED"
 
 

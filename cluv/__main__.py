@@ -198,8 +198,7 @@ def add_submit_args(subparsers: Subparsers):
             "The cluster to submit the job on. "
             "Set at 'first' to ask every cluster (with `sbatch --test-only`) when the job would "
             "start, and submit it only to the one where it would start the earliest. "
-            "This also happens when more than one allocation is configured for the cluster: "
-            "the job is submitted with the allocation where it would start the earliest."
+            "This also happens when more than one sbatch_args is configured for the cluster."
         ),
     )
     submit_parser.add_argument(

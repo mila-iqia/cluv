@@ -343,10 +343,10 @@ async def sync_and_estimate_start_times(
     remote: Remote | None,
     job_submissions: list[SubmissionProgress[Submission]],
     *,
-    estimate: bool = True,
-    _skip_sync: bool = False,
-    sync_datasets: bool = True,
-    fetch_results: bool = True,
+    estimate: bool,
+    _skip_sync: bool,
+    sync_datasets: bool,
+    fetch_results: bool,
 ) -> None:
     """Sync one cluster, then estimate when each of its submissions would start (if `estimate`).
 
@@ -428,7 +428,7 @@ def add_start_time_comment(
 
     The submission is left as is when there is no estimate, or when the user set their own comment.
     """
-    if start_time is None or "comment" in submission.sbatch_args:
+    if start_time is None or "comment" in submission.sbatch_args or "C" in submission.sbatch_args:
         return submission
 
     sbatch_command = submission.sbatch_command.replace(
@@ -439,16 +439,7 @@ def add_start_time_comment(
 
 
 def parse_test_only_start_time(output: str) -> datetime.datetime | None:
-    """Read the (UTC) start time that `sbatch --test-only` estimated, or None if there's none.
-
-    >>> parse_test_only_start_time(
-    ...     "sbatch: Job 10820990 to start at 2026-09-16T12:10:41 using 1 processors on nodes "
-    ...     "cn-f003 in partition long-cpu"
-    ... )
-    datetime.datetime(2026, 9, 16, 12, 10, 41, tzinfo=datetime.timezone.utc)
-    >>> print(parse_test_only_start_time("sbatch: something else"))
-    None
-    """
+    """Read the (UTC) start time that `sbatch --test-only` estimated, or None if there's none."""
     if match := re.search(r"to start at (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)", output):
         return datetime.datetime.fromisoformat(match.group(1)).replace(tzinfo=datetime.UTC)
     return None

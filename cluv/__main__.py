@@ -145,7 +145,9 @@ def main(argv: list[str] | None = None) -> None:
                 name, _, value = arg.partition("=")
                 if name == f"--{dashed}":
                     args_dict[flag] = (
-                        action.type(value) if value and action.type else value or action.const
+                        action.type(value)
+                        if value and callable(action.type)
+                        else value or action.const
                     )
                 else:
                     remaining_sbatch_args.append(arg)
@@ -178,7 +180,7 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(err.returncode)
 
     if subcommand == "submit" and result is None:
-        # `submit` returns None when every submission failed, e.g. in a `first` race (#257).
+        # `submit` returns None when every submission failed, e.g. with `first`.
         sys.exit(1)
 
 
@@ -194,10 +196,9 @@ def add_submit_args(subparsers: Subparsers):
         metavar="<cluster>",
         help=(
             "The cluster to submit the job on. "
-            "Set at 'first' to submit a job on all clusters, and wait until one of them starts. "
-            "Once one starts, cancel the others. "
-            "This also happens when more than one allocation is configured for the cluster: one "
-            "job is submitted per allocation, and only the first one to start is kept."
+            "Set at 'first' to ask every cluster (with `sbatch --test-only`) when the job would "
+            "start, and submit it only to the one where it would start the earliest. "
+            "This also happens when more than one sbatch_args is configured for the cluster."
         ),
     )
     submit_parser.add_argument(
@@ -251,9 +252,9 @@ def add_submit_args(subparsers: Subparsers):
         metavar="<amount>",
         default=None,
         help=(
-            "Amount of GPU memory needed by the job, e.g. '--vram=10GB'. One job is submitted "
-            "for each GPU type of the cluster that has at least that much VRAM (including the "
-            "MIG slices), and only the first one to start is kept."
+            "Amount of GPU memory needed by the job, e.g. '--vram=10GB'. Every GPU type of the "
+            "cluster that has at least that much VRAM (including the MIG slices) is considered, "
+            "and the job is submitted on the one where it would start the earliest."
         ),
     )
     submit_parser.add_argument(

@@ -1,5 +1,3 @@
-import asyncio
-import datetime
 import importlib
 import shlex
 import shutil
@@ -16,13 +14,12 @@ import cluv.__main__ as cluv_main
 import cluv.cache
 import cluv.cli.init
 import cluv.cli.submit
-import cluv.cli.submit_utils
-import cluv.cli.submit_utils.vram
 import cluv.remote
 import cluv.slurm
 import cluv.utils
 from cluv.cli.init_utils import cluster_checks
 from cluv.cli.submit import (
+    ClusterSyncFailed,
     SubmissionProgress,
     add_cluv_sbatch_args,
     build_submit_command,
@@ -35,9 +32,8 @@ from cluv.cli.submit import (
     logging_commands_to,
     merge_sbatch_args,
     submit,
-    sync_and_submit_jobs_to_cluster,
-    wait_for_first_running_job,
-    wait_for_jobs_to_cancel,
+    submit_earliest_starting_job,
+    sync_and_estimate_start_times,
 )
 from cluv.cli.submit_utils.chunking import CHUNK_SIZE, apply_chunking
 from cluv.config import (
@@ -1033,11 +1029,11 @@ async def test_no_fetch_results_still_creates_the_results_dir(
     `<project>/logs` link to the results dir.
 
     The function that decides whether to call `fetch_results` is `sync_per_cluster_part`. But this
-    test doesn't call `sync_per_cluster_part` directly: it calls `wait_for_first_running_job`, so
-    that the flag goes through the same functions as in a real `cluv submit`:
+    test doesn't call `sync_per_cluster_part` directly: it calls `submit_earliest_starting_job`,
+    so that the flag goes through the same functions as in a real `cluv submit`:
 
-        wait_for_first_running_job(fetch_results=False)
-        -> sync_and_submit_jobs_to_cluster(fetch_results=False)
+        submit_earliest_starting_job(fetch_results=False)
+        -> sync_and_estimate_start_times(fetch_results=False)
         -> sync_per_cluster_part(sync_results=False)
 
     If one of these functions stops passing the flag on to the next one, the next one uses its
@@ -1063,14 +1059,12 @@ async def test_no_fetch_results_still_creates_the_results_dir(
     )
     remote = Remote(hostname="foo")
 
-    await wait_for_first_running_job(
+    await submit_earliest_starting_job(
         {"foo": []},  # No job to submit: this test only checks the sync.
         cluster_to_remote={"foo": remote},
-        found_running_job=asyncio.Event(),
         _skip_sync=False,
         sync_datasets=True,
         fetch_results=False,
-        initial_delay=0,  # Otherwise, the test takes 10 s longer.
     )
 
     mock_fetch_results.assert_not_awaited()
@@ -1409,6 +1403,8 @@ async def test_can_submit_on_current_cluster(
         assert (
             "ssh" not in full_command
         )  # Should not SSH since we're submitting to the current cluster.
+        if "sbatch --test-only" in full_command:
+            return would_start_at("2026-01-01T10:00:00")
         if "sbatch --parsable" in full_command:
             assert " ".join(program_args) in full_command
             assert all(sbatch_arg in full_command for sbatch_arg in sbatch_args)
@@ -1472,6 +1468,8 @@ async def test_parsable_prints_only_the_job_id_on_stdout(
         program_and_args: tuple[str, ...], **kwargs
     ) -> subprocess.CompletedProcess[str]:
         full_command = shlex.join(program_and_args)
+        if "sbatch --test-only" in full_command:
+            return would_start_at("2026-01-01T10:00:00")
         if "sbatch --parsable" in full_command:
             return subprocess.CompletedProcess(
                 program_and_args, returncode=0, stdout=f"{jobid}", stderr=""
@@ -1509,218 +1507,71 @@ async def test_parsable_prints_only_the_job_id_on_stdout(
     assert captured.out == f"{jobid}\n"
 
 
-@pytest.mark.xfail(
-    reason="TODO: Test is broken, and a bit difficult to fix, because of how mocked it is.",
-    strict=True,
-)
-async def test_submit_cancels_in_flight_jobs_when_interrupted(
-    monkeypatch: pytest.MonkeyPatch,
-    mock_current_cluster: str,
-    cluv_project_dir: Path,
-    no_active_remotes,
+def would_start_at(start: str) -> subprocess.CompletedProcess[str]:
+    """The result of `sbatch --test-only` for a job that would start at `start` (it says so on
+    stderr)."""
+    stderr = f"sbatch: Job 42 to start at {start} using 1 processors on nodes cn-a001"
+    return subprocess.CompletedProcess((), returncode=0, stdout="", stderr=stderr)
+
+
+async def test_submit_picks_the_allocation_that_starts_first(
+    monkeypatch: pytest.MonkeyPatch, project_dir: Path, mock_current_cluster: str
 ) -> None:
-    """A user stopping `cluv submit` (Ctrl+C) while a job is already submitted shouldn't leave
-    it running unattended -- it should get scancel'd on the way out."""
-    monkeypatch.setattr(
-        cluv.cli.submit,
-        ensure_clean_git_state.__name__,
-        mock_ensure_clean_git_state := unittest.mock.Mock(
-            spec_set=ensure_clean_git_state, return_value="dummy_git_commit"
-        ),
-    )
-    here = mock_current_cluster
-    monkeypatch.setenv("CC_CLUSTER", here)
-
-    jobid = 999
-
-    async def fake_run(
-        program_and_args: tuple[str, ...], **kwargs
-    ) -> subprocess.CompletedProcess[str]:
-        full_command = shlex.join(program_and_args)
-        if f"sacct -j {jobid}" in full_command:
-            return subprocess.CompletedProcess(
-                program_and_args, returncode=0, stdout=f"{jobid}|PENDING", stderr=""
-            )
-        if "sbatch --parsable" in full_command:
-            return subprocess.CompletedProcess(
-                program_and_args, returncode=0, stdout=f"{jobid}", stderr=""
-            )
-        if f"scancel {jobid}" in full_command:
-            return subprocess.CompletedProcess(
-                program_and_args, returncode=0, stdout="", stderr=""
-            )
-
-        raise AssertionError(f"Unexpected command: {full_command}")
-
-    mock_remote = unittest.mock.AsyncMock(spec_set=Remote)
-
-    run_name = cluv.remote.run.__name__
-    mock_runs: dict[str, unittest.mock.AsyncMock] = {}
-    for module in (cluv.remote, cluv.slurm, cluv.cli.submit, cluv.cli.submit_utils.vram):
-        monkeypatch.setattr(module, run_name, mock_run := unittest.mock.AsyncMock(wraps=fake_run))
-        mock_runs[module.__name__] = mock_run
-    found_running_job = asyncio.Event()
-
-    async def _fake_wait_for_first_running_job(
-        cluster_to_job_submissions: dict[str, list[SubmissionProgress]], *_args, **_kwargs
-    ):
-        # Let the concurrently-scheduled submission task actually run and get a job id
-        # before "the user hits Ctrl+C" -- otherwise nothing would be in flight to cancel.
-        for _ in range(50):
-            _successful_submissions = await sync_and_submit_jobs_to_cluster(
-                cluster=mock_current_cluster,
-                remote=mock_remote,
-                job_submissions=cluster_to_job_submissions[mock_current_cluster],
-                found_running_job=found_running_job,
-                _skip_sync=True,
-                sync_datasets=False,
-            )
-            _states = await cluv.slurm.get_job_states_with_sacct(
-                mock_remote,
-                [
-                    job.job_id
-                    for job in cluster_to_job_submissions[mock_current_cluster]
-                    if job.job_id is not None
-                ],
-            )
-            for _cluster, cluster_jobs in cluster_to_job_submissions.items():
-                for job in cluster_jobs:
-                    if job.job_id is not None:
-                        return job
-            await asyncio.sleep(0.01)
-        raise asyncio.CancelledError()
-
-    monkeypatch.setattr(
-        cluv.cli.submit,
-        cluv.cli.submit.wait_for_first_running_job.__name__,
-        fake_wait_for_first_running_job := unittest.mock.AsyncMock(
-            wraps=_fake_wait_for_first_running_job, spec_set=wait_for_first_running_job
-        ),
-    )
-    monkeypatch.setattr(
-        cluv.cli.submit,
-        cluv.cli.submit.run_scancel.__name__,
-        mock_run_scancel := unittest.mock.AsyncMock(wraps=cluv.cli.submit.run_scancel),
-    )
-
-    job_script = cluv_project_dir / "my_script.sh"
-    job_script.parent.mkdir(exist_ok=True)
-    job_script.write_text("#!/bin/bash\necho Hello World\n")
-    job_script.touch(0o755)
-
-    with pytest.raises(asyncio.CancelledError):
-        await submit(
-            cluster=here,
-            job_script=job_script,
-            sbatch_args=[],
-            program_args=[],
-            # vram="5GB",
-            vram=None,
-            chunking=None,
-            _skip_sync=True,
-        )
-
-    mock_ensure_clean_git_state.assert_called_once()
-    mock_runs["cluv.remote"].assert_not_awaited()
-    mock_runs["cluv.slurm"].assert_not_awaited()
-    mock_runs["cluv.cli.submit"].assert_not_awaited()
-    mock_runs["cluv.cli.submit_utils.vram"].assert_not_awaited()
-    fake_wait_for_first_running_job.assert_awaited_once()
-    mock_run_scancel.assert_awaited_once()
-    assert mock_run_scancel.await_args is not None
-    (cancelled_rows,) = mock_run_scancel.await_args.args
-    assert [row.job_id for row in cancelled_rows] == [jobid]
-
-
-async def test_submit_races_the_allocations_of_a_cluster(
-    monkeypatch: pytest.MonkeyPatch, project_dir: Path, no_active_remotes
-) -> None:
-    """A cluster with two allocations gets one job per allocation, and the loser is cancelled."""
-    cluster = "narval"
+    """A cluster with two allocations gets each tested with `sbatch --test-only`, and only the one
+    that would start first is submitted."""
     (project_dir / "pyproject.toml").write_text(
         textwrap.dedent(
             f"""\
-        [tool.cluv]
-        results_path = "results"
-        [tool.cluv.sbatch_args]
-        time = "1:00:00"
-        [tool.cluv.clusters.{cluster}]
-        sbatch_args = [{{ account = "rrg-bengioy-ad" }}, {{ account = "def-bengioy" }}]
-        """
+            [tool.cluv]
+            results_path = "results"
+            [tool.cluv.sbatch_args]
+            time = "1:00:00"
+            [tool.cluv.clusters.{mock_current_cluster}]
+            sbatch_args = [{{ account = "rrg-bengioy-ad" }}, {{ account = "def-bengioy" }}]
+            """
         )
     )
-    # Submit from the cluster itself, so that everything runs locally (no ssh, no sync).
-    current_cluster_mock = unittest.mock.Mock(spec=current_cluster, return_value=cluster)
-    monkeypatch.setattr(cluv.utils, current_cluster.__name__, current_cluster_mock)
-    monkeypatch.setattr(sync_module, current_cluster.__name__, current_cluster_mock)
+    job_script = project_dir / "job.sh"
+    job_script.write_text("#!/bin/bash\necho Hello World\n")
     monkeypatch.setattr(
         cluv.cli.submit, ensure_clean_git_state.__name__, lambda **kwargs: "dummy_git_commit"
     )
-    real_sleep = asyncio.sleep
-    monkeypatch.setattr(asyncio, "sleep", lambda _: real_sleep(0))
 
-    job_script = project_dir / "job.sh"
-    job_script.write_text("#!/bin/bash\necho Hello World\n")
-
-    # The job of the `def-` allocation starts right away; the `rrg-` one stays pending.
-    rrg_job_id, def_job_id = 111, 222
-    cancelled: list[int] = []
+    submitted: list[str] = []
 
     async def fake_run(program_and_args: tuple[str, ...], **kwargs):
-        full_command = shlex.join(program_and_args)
+        command = shlex.join(program_and_args)
+        if "sbatch --test-only" in command:
+            # The `def-` allocation would start sooner than the `rrg-` one.
+            start = "2026-01-02" if "--account=rrg-bengioy-ad" in command else "2026-01-01"
+            return would_start_at(f"{start}T10:00:00")
+        submitted.append(command)
+        return subprocess.CompletedProcess(program_and_args, 0, stdout="222", stderr="")
 
-        def _result(stdout: str):
-            return subprocess.CompletedProcess(
-                program_and_args, returncode=0, stdout=stdout, stderr=""
-            )
+    # Submitting from the cluster itself, so every command runs locally (no ssh, no sync).
+    monkeypatch.setattr(cluv.cli.submit, cluv.remote.run.__name__, fake_run)
 
-        if "sbatch --parsable" in full_command:
-            assert "--time=1:00:00" in full_command  # global sbatch args are applied to both
-            if "--account=rrg-bengioy-ad" in full_command:
-                return _result(str(rrg_job_id))
-            assert "--account=def-bengioy" in full_command
-            return _result(str(def_job_id))
-        if "sacct -j" in full_command and "--format=JobID,State" in full_command:
-            # `sacct` calls are batched: one call per cluster, covering every job id still
-            # being watched on it, joined by commas.
-            ids = [
-                int(x) for x in full_command.split("sacct -j ", 1)[1].split(" ", 1)[0].split(",")
-            ]
-            states = []
-            for job_id in ids:
-                if job_id == rrg_job_id:
-                    states.append(
-                        f"{job_id}|CANCELLED" if rrg_job_id in cancelled else f"{job_id}|PENDING"
-                    )
-                else:
-                    assert job_id == def_job_id
-                    states.append(f"{job_id}|RUNNING")
-            return _result("\n".join(states))
-        if f"scancel {rrg_job_id}" in full_command:
-            cancelled.append(rrg_job_id)
-            return _result("")
-        pytest.fail(f"Unexpected command: {full_command}")
-
-    run_name = cluv.remote.run.__name__
-    for module in (cluv.remote, cluv.slurm, cluv.cli.submit):
-        monkeypatch.setattr(module, run_name, unittest.mock.AsyncMock(wraps=fake_run))
-
-    returned_job = await submit(
-        cluster=cluster, job_script=job_script, sbatch_args=[], program_args=[], _skip_sync=True
+    job = await submit(
+        cluster=mock_current_cluster,
+        job_script=job_script,
+        sbatch_args=[],
+        program_args=[],
+        _skip_sync=True,
     )
 
-    assert returned_job
-    assert returned_job.job_id == def_job_id
+    assert job and job.job_id == 222
+    # Only the winning allocation is queued, with its estimated start time as its comment.
+    [sbatch_command] = submitted
+    assert "--comment=cluv estimated start: 2026-01-01T10:00:00Z" in sbatch_command
     # The allocation that was used is saved with the job, along with the flags cluv adds to it.
-    assert returned_job.sbatch_args == {
+    assert job.sbatch_args == {
         "time": "1:00:00",
         "account": "def-bengioy",
         "job-name": "cluv-job",
-        "output": "results/narval_%j/slurm-%j.out",
+        "output": f"results/{mock_current_cluster}_%j/slurm-%j.out",
         "chdir": "$HOME/my_project",
         "export": "ALL",
     }
-    assert cancelled == [rrg_job_id]
 
 
 @pytest.fixture()
@@ -1744,149 +1595,180 @@ def fixed_ssh_options(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRe
     )
 
 
-@pytest.mark.parametrize(
-    "runs_first_on_current_cluster",
-    [True, False],
-    ids=["current_cluster_runs_first", "other_cluster_runs_first"],
-)
+@pytest.mark.parametrize("current_cluster_wins", [True, False], ids=["current", "other"])
 async def test_submit_first_considers_current_cluster(
     monkeypatch: pytest.MonkeyPatch,
     mock_current_cluster: str,
     cluv_project_dir: Path,
-    runs_first_on_current_cluster: bool,
-    fixed_ssh_options: None,
+    current_cluster_wins: bool,
 ) -> None:
-    """Test that `submit(cluster="first", ...)` also considers the current cluster as an option.
-
-    Test that it submits a job locally, and also cancels the local job.
-    """
+    """`submit(cluster="first", ...)` also considers the current cluster as an option, and submits
+    only to the cluster where `sbatch --test-only` says the job would start first."""
     monkeypatch.setattr(
         cluv.cli.submit, ensure_clean_git_state.__name__, lambda **kwargs: "dummy_git_commit"
     )
-
-    run_commands: list[tuple[str, ...]] = []
-    this_cluster_jobid = 123
-    other_cluster_jobid = 456
-    this_cluster_wait_time = 1 if runs_first_on_current_cluster else 3
-    other_cluster_wait_time = 3 if runs_first_on_current_cluster else 1
-    scancel_received_on_this_cluster = False
-    scancel_received_on_other_cluster = False
-    real_sleep = asyncio.sleep
-    # Speed up the test by patching sleep
-    # (we're not doing real sacct / scancel / sbatch.)
-    monkeypatch.setattr(asyncio, "sleep", lambda x: real_sleep(0.1 * x))
-
-    async def fake_run(
-        program_and_args: tuple[str, ...],
-        input: str | None = None,
-        warn: bool = False,
-        hide: cluv.remote.Hide = False,
-        **other_kwargs,
-    ) -> subprocess.CompletedProcess[str]:
-        nonlocal this_cluster_wait_time, other_cluster_wait_time
-        nonlocal scancel_received_on_this_cluster, scancel_received_on_other_cluster
-        full_command = shlex.join(program_and_args)
-        run_commands.append(program_and_args)
-
-        def _result(stdout: str):
-            return subprocess.CompletedProcess(
-                program_and_args, returncode=0, stdout=stdout, stderr=""
-            )
-
-        parts = full_command.split()
-        print(f"Running command: {full_command}")
-        if "-O check" in full_command:  # the SSH connection is up.
-            return subprocess.CompletedProcess(
-                program_and_args, returncode=0, stdout="", stderr="Master running (pid=1)"
-            )
-        # `sbatch` resolves env vars in the cluster's results_path through a login shell before
-        # putting it in `--output` (see `get_sbatch_command` for why it can't be left to the
-        # shell that runs sbatch).
-        if "bash --login -c" in full_command and "echo " in full_command:
-            return _result("/scratch/testuser/logs/my_project")
-        if full_command.startswith("bash --login -c '") and "sbatch --parsable" in full_command:
-            return _result(str(this_cluster_jobid))
-        if "ssh" in parts and other_cluster in parts and "sbatch --parsable" in full_command:
-            return _result(str(other_cluster_jobid))
-
-        # Querying for the job's state:
-        if f"sacct -j {this_cluster_jobid} --format=JobID,State" in full_command:
-            this_cluster_wait_time -= 1
-            if scancel_received_on_this_cluster:
-                return _result(f"{this_cluster_jobid}|CANCELLED")
-            if this_cluster_wait_time > 0:
-                return _result(f"{this_cluster_jobid}|PENDING")
-            return _result(f"{this_cluster_jobid}|RUNNING")
-        if (
-            "ssh" in parts
-            and other_cluster in parts
-            and f"sacct -j {other_cluster_jobid} --format=JobID,State" in full_command
-        ):
-            other_cluster_wait_time -= 1
-            if scancel_received_on_other_cluster:
-                return _result(f"{other_cluster_jobid}|CANCELLED")
-            if other_cluster_wait_time > 0:
-                return _result(f"{other_cluster_jobid}|PENDING")
-            return _result(f"{other_cluster_jobid}|RUNNING")
-
-        # Cancelling once the jobs are running.
-        if (
-            runs_first_on_current_cluster
-            and "ssh" in parts
-            and other_cluster in parts
-            and f"scancel {other_cluster_jobid}" in full_command
-        ):
-            scancel_received_on_other_cluster = True
-            return _result("")
-        if not runs_first_on_current_cluster and f"scancel {this_cluster_jobid}" in full_command:
-            scancel_received_on_this_cluster = True
-            return _result("")
-        print(*run_commands, sep="\n")
-        pytest.fail(f"Unexpected command: {full_command}, {runs_first_on_current_cluster=}")
-
-    monkeypatch.setattr(
-        cluv.remote, cluv.remote.run.__name__, _mock := unittest.mock.AsyncMock(wraps=fake_run)
-    )
-    monkeypatch.setattr(
-        cluv.slurm, cluv.slurm.run.__name__, _mock := unittest.mock.AsyncMock(wraps=fake_run)
-    )
-    monkeypatch.setattr(
-        cluv.cli.submit,
-        cluv.cli.submit.run.__name__,
-        _mock := unittest.mock.AsyncMock(wraps=fake_run),
-    )
-
-    # Make `get_active_remotes()` return a Remote that is not for the current cluster, instead
-    # of trying to connect for real.
-    other_cluster = "mila" if mock_current_cluster != "mila" else "tamia"
-    other_cluster_remote = cluv.remote.Remote(hostname=other_cluster)
+    other_cluster = "tamia" if mock_current_cluster == "mila" else "mila"
+    winner = mock_current_cluster if current_cluster_wins else other_cluster
+    # Pretend we're connected to one other cluster, instead of trying to connect for real.
     monkeypatch.setattr(
         sync_module,
         sync_module.get_active_remotes.__name__,
-        mock_get_active_remotes := unittest.mock.AsyncMock(return_value=[other_cluster_remote]),
+        mock.AsyncMock(return_value=[Remote(hostname=other_cluster)]),
     )
+    submitted_on: list[str] = []
+
+    async def fake_run(program_and_args: tuple[str, ...], **kwargs):
+        cluster = other_cluster if program_and_args[0] == "ssh" else mock_current_cluster
+        if "sbatch --test-only" in shlex.join(program_and_args):
+            start = "10:00" if cluster == winner else "12:00"
+            return would_start_at(f"2026-01-01T{start}:00")
+        submitted_on.append(cluster)
+        return subprocess.CompletedProcess(program_and_args, 0, stdout="123", stderr="")
+
+    # Commands on the current cluster run locally, the others go through `Remote.run`.
+    run_name = cluv.remote.run.__name__
+    for module in (cluv.remote, cluv.cli.submit):
+        monkeypatch.setattr(module, run_name, fake_run)
 
     job_script = cluv_project_dir / "my_script.sh"
-    job_script.parent.mkdir(exist_ok=True)
     job_script.write_text("#!/bin/bash\necho Hello World\n")
-    job_script.touch(0o755)
 
-    sbatch_args = ["--account=my_account", "--mem=8G"]
-    program_args = ["program_arg_1", "program_arg_2"]
-    returned_job = await submit(
-        cluster="first",
-        job_script=job_script,
-        sbatch_args=sbatch_args,
-        program_args=program_args,
-        chunking=None,
-        _skip_sync=True,
+    job = await submit(
+        cluster="first", job_script=job_script, sbatch_args=[], program_args=[], _skip_sync=True
     )
-    assert returned_job
-    mock_get_active_remotes.assert_awaited_once()
-    if runs_first_on_current_cluster:
-        assert returned_job.job_id == this_cluster_jobid
-    else:
-        assert returned_job.job_id == other_cluster_jobid
+
+    assert job and job.cluster == winner
+    assert submitted_on == [winner]
+
+
+def _local_submission(cluster: str, tmp_path: Path) -> SubmissionProgress:
+    """A submission to `cluster`, run locally, whose `sbatch` command ends with the cluster's name
+    (in place of the job script) so that a fake `run` can tell the submissions apart."""
+    submission = cluv.cache.Submission(
+        cluster=cluster,
+        remote=None,
+        job_script=Path("job.sh"),
+        sbatch_args={},
+        program_args=[],
+        sbatch_command=f"sbatch --parsable {cluster}",
+        n_chunks=None,
+        git_commit="deadbeef",
+    )
+    return SubmissionProgress(job=submission, log_path=tmp_path / f"{cluster}.txt")
+
+
+@pytest.mark.parametrize(
+    ("test_only_result", "expected_state", "logged"),
+    [
+        (
+            subprocess.CompletedProcess((), 1, "", "sbatch: error: no valid allocation"),
+            "REJECTED",
+            "no valid allocation",
+        ),
+        (OSError("ssh: connect to host: Connection refused"), "FAILED", "Connection refused"),
+        (subprocess.CompletedProcess((), 0, "", ""), "SKIPPED", "returncode: 0"),
+    ],
+    ids=["rejected", "unreachable", "no_start_time"],
+)
+async def test_submit_first_skips_a_cluster_that_rejects_the_job(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    test_only_result: subprocess.CompletedProcess | Exception,
+    expected_state: str,
+    logged: str,
+) -> None:
+    """A submission that `sbatch --test-only` rejects (or that can't be tested at all, e.g. its
+    cluster is unreachable) is never submitted, even if it is the only other option, and one
+    whose start time can't be read is only used as a last resort."""
+    rows = {cluster: _local_submission(cluster, tmp_path) for cluster in ("bad", "late")}
+
+    async def fake_run(program_and_args: tuple[str, ...], **kwargs):
+        if "--test-only" not in program_and_args:
+            return subprocess.CompletedProcess(program_and_args, 0, "7", "")
+        if program_and_args[-1] == "late":
+            return would_start_at("2030-01-01T00:00:00")
+        if isinstance(test_only_result, Exception):
+            raise test_only_result
+        return test_only_result
+
+    monkeypatch.setattr(cluv.cli.submit, cluv.remote.run.__name__, fake_run)
+
+    winner = await submit_earliest_starting_job(
+        {cluster: [row] for cluster, row in rows.items()},
+        cluster_to_remote=dict.fromkeys(rows),
+        _skip_sync=True,
+        sync_datasets=False,
+        fetch_results=False,
+    )
+
+    assert winner is rows["late"]
+    assert rows["bad"].state == expected_state
+    assert logged in rows["bad"].log_path.read_text()
+
+
+async def test_submit_first_returns_none_when_every_submission_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """When `sbatch --test-only` rejects every submission, none of them is submitted."""
+    rows = {cluster: _local_submission(cluster, tmp_path) for cluster in ("mila", "tamia")}
+    commands: list[tuple[str, ...]] = []
+
+    async def fake_run(program_and_args: tuple[str, ...], **kwargs):
+        commands.append(program_and_args)
+        return subprocess.CompletedProcess(program_and_args, 1, "", "sbatch: error: nope")
+
+    monkeypatch.setattr(cluv.cli.submit, cluv.remote.run.__name__, fake_run)
+
+    winner = await submit_earliest_starting_job(
+        {cluster: [row] for cluster, row in rows.items()},
+        cluster_to_remote=dict.fromkeys(rows),
+        _skip_sync=True,
+        sync_datasets=False,
+        fetch_results=False,
+    )
+
+    assert winner is None
+    assert [row.state for row in rows.values()] == ["REJECTED", "REJECTED"]
+    assert all("--test-only" in command for command in commands)
+
+
+async def test_submit_first_skips_a_cluster_that_fails_to_sync(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A cluster that fails to sync is marked failed (so it doesn't race), with the traceback in
+    its log and the log's path in its error."""
+
+    async def failing_sync(_: Remote, **kwargs):
+        raise OSError("ssh: connect to host broken: Connection refused")
+
+    monkeypatch.setattr(cluv.cli.submit, "sync_per_cluster_part", failing_sync)
+    submission = cluv.cache.Submission(
+        cluster="broken",
+        remote=None,
+        job_script=Path("job.sh"),
+        sbatch_args={},
+        program_args=[],
+        sbatch_command="sbatch job.sh",
+        n_chunks=None,
+        git_commit="deadbeef",
+    )
+    row = SubmissionProgress(job=submission, log_path=tmp_path / "broken.txt")
+
+    await sync_and_estimate_start_times(
+        "broken",
+        remote=Remote(hostname="broken"),
+        job_submissions=[row],
+        _skip_sync=False,
+        sync_datasets=False,
+        fetch_results=False,
+    )
+
+    assert row.state == "FAILED (unable to sync)"
+    assert isinstance(row.error, ClusterSyncFailed)
+    assert str(row.log_path) in str(row.error)
+    log = row.log_path.read_text()
+    assert "Traceback" in log
+    assert "Connection refused" in log
 
 
 def test_submit_exits_nonzero_when_every_submission_fails(
@@ -1901,122 +1783,3 @@ def test_submit_exits_nonzero_when_every_submission_fails(
         cluv_main.main(["submit", "first", "--", "python", "main.py"])
 
     assert exc_info.value.code == 1
-
-
-async def test_wait_for_jobs_to_cancel_gives_up_after_timeout(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """If a job never gets cancelled (e.g. `scancel` keeps failing), warn instead of hanging."""
-    job = cluv.cache.Job(
-        cluster="killarney",
-        remote=None,
-        job_script=Path("scripts/job.sh"),
-        sbatch_args={},
-        program_args=[],
-        sbatch_command="sbatch ...",
-        n_chunks=None,
-        git_commit="deadbeef",
-        job_id=1234,
-        submitted_at=datetime.datetime(2026, 1, 1),
-    )
-    row = SubmissionProgress(job=job, log_path=tmp_path / "log.txt", state="RUNNING")
-
-    async def _always_running(_remote, job_ids):
-        return ["RUNNING" for _ in job_ids]
-
-    monkeypatch.setattr(cluv.cli.submit, "run_scancel", unittest.mock.AsyncMock())
-    monkeypatch.setattr(cluv.cli.submit, "get_job_states_with_sacct", _always_running)
-
-    with console.capture() as cap:
-        await asyncio.wait_for(
-            wait_for_jobs_to_cancel(
-                [row], {"killarney": None}, initial_delay=0, timeout_seconds=0.1
-            ),
-            timeout=5,
-        )
-    assert row.state == "RUNNING"
-    output = cap.get()
-    assert "Could not confirm that these jobs were cancelled" in output
-    assert "scancel 1234" in output
-
-
-async def test_wait_for_jobs_to_cancel_stops_waiting_when_connection_drops(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """If `sacct` fails (e.g. the SSH connection dropped), stop waiting on that cluster and warn."""
-    job = cluv.cache.Job(
-        cluster="killarney",
-        remote=None,
-        job_script=Path("scripts/job.sh"),
-        sbatch_args={},
-        program_args=[],
-        sbatch_command="sbatch ...",
-        n_chunks=None,
-        git_commit="deadbeef",
-        job_id=1234,
-        submitted_at=datetime.datetime(2026, 1, 1),
-    )
-    row = SubmissionProgress(job=job, log_path=tmp_path / "log.txt", state="PENDING")
-    calls = 0
-
-    async def _failing_sacct(_remote, job_ids):
-        nonlocal calls
-        calls += 1
-        raise ConnectionError("The SSH connection to killarney was lost.")
-
-    monkeypatch.setattr(cluv.cli.submit, "run_scancel", unittest.mock.AsyncMock())
-    monkeypatch.setattr(cluv.cli.submit, "get_job_states_with_sacct", _failing_sacct)
-
-    with console.capture() as cap:
-        await asyncio.wait_for(wait_for_jobs_to_cancel([row], {"killarney": None}), timeout=5)
-
-    assert calls == 1
-    assert row.state == "UNKNOWN"
-    assert "scancel 1234" in cap.get()
-
-
-async def test_get_job_states_with_sacct_times_out_on_hung_connection(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A connection that is dead but not noticed by ssh makes `sacct` hang: treat it as lost."""
-    remote = Remote("killarney")
-
-    async def _hang(*args, **kwargs):
-        await asyncio.sleep(100)
-
-    monkeypatch.setattr(cluv.slurm, "control_socket_is_running", mock.AsyncMock(return_value=True))
-    monkeypatch.setattr(cluv.slurm, "SACCT_TIMEOUT_SECONDS", 0.05)
-    monkeypatch.setattr(Remote, "get_output", _hang)
-
-    with pytest.raises(ConnectionError, match="didn't respond"):
-        await cluv.slurm.get_job_states_with_sacct(remote, [1234])
-
-
-async def test_run_scancel_times_out_on_hung_connection(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """`scancel` on a dead-but-not-noticed connection must not hang forever."""
-    job = cluv.cache.Job(
-        cluster="killarney",
-        remote=Remote("killarney"),
-        job_script=Path("scripts/job.sh"),
-        sbatch_args={},
-        program_args=[],
-        sbatch_command="sbatch ...",
-        n_chunks=None,
-        git_commit="deadbeef",
-        job_id=1234,
-        submitted_at=datetime.datetime(2026, 1, 1),
-    )
-    row = SubmissionProgress(job=job, log_path=tmp_path / "log.txt", state="RUNNING")
-
-    async def _hang(*args, **kwargs):
-        await asyncio.sleep(100)
-
-    monkeypatch.setattr(
-        cluv.cli.submit, "control_socket_is_running", mock.AsyncMock(return_value=True)
-    )
-    monkeypatch.setattr(cluv.cli.submit, "SCANCEL_TIMEOUT_SECONDS", 0.05)
-    monkeypatch.setattr(Remote, "get_output", _hang)
-
-    await asyncio.wait_for(cluv.cli.submit.run_scancel([row]), timeout=5)

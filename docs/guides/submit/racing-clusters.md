@@ -52,17 +52,20 @@ JOBID COMMENT
 4522 cluv estimated start: 2026-12-09T15:02:00Z
 ```
 
-A live table tracks every candidate while this happens:
+A live table tracks every candidate :
 
 ```console
 $ cluv submit first scripts/job.sh -- python main.py --lr 0.01
                                          Submitting jobs...
-┏━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃ Cluster ┃ Job ID ┃ Status    ┃ Estimated start  ┃ Command                                            ┃
-┡━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
-│ mila    │ -      │ SKIPPED   │ 2026-12-09 14:30 │ bash --login -c '(...) --gpus=1 -- python main.py' │
-│ narval  │ 4522   │ SUBMITTED │ 2026-12-09 10:02 │ bash --login -c '(...) --gpus=1 -- python main.py' │
-└─────────┴────────┴───────────┴──────────────────┴────────────────────────────────────────────────────┘
+┏━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Cluster ┃ Job ID ┃ Status    ┃ Estimated start             ┃ Command                                 ┃
+┡━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ mila    │ -      │ SKIPPED   │ 2026-12-09 14:30            │ bash --login -c '(...) --gpus=1 --      │
+│         │        │           │ (in 3h06m)                  │ python main.py'                         │
+├─────────┼────────┼───────────┼─────────────────────────────┼─────────────────────────────────────────┤
+│ narval  │ 4522   │ SUBMITTED │ 2026-12-09 10:02            │ bash --login -c '(...) --gpus=1 --      │
+│         │        │           │ (now)                       │ python main.py'                         │
+└─────────┴────────┴───────────┴─────────────────────────────┴─────────────────────────────────────────┘
 Successfully submitted job 4522 on cluster narval.
 ```
 

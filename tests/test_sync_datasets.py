@@ -72,7 +72,7 @@ async def test_pull_datasets_with_a_connection_opened_during_sync(
 ):
     """`cluv sync mila narval` logs in to mila, then pulls the data with that new connection.
 
-    Bug #114: the pull only looked at the connections that were open before the login, so the pull
+   The pull only looked at the connections that were open before the login, so the pull
     raised "need a connection to the source cluster (mila)".
     """
     connected: set[str] = set()  # No SSH connection is open before the command.

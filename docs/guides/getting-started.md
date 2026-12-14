@@ -100,7 +100,7 @@ the config, and suggests a `sbatch_args` line with all your accounts on the clus
 the clusters where you have no account, since Slurm refuses your jobs there.
 
 When you have access to multiple accounts on a cluster, you can list them all in the config.
-`cluv submit` will submit one job per allocation and keep the first one that starts.
+`cluv submit` will submit the job with the allocation where it would start the earliest.
 
 For example, a core Mila student whose PI also has an allocation on Rorqual:
 
@@ -196,16 +196,20 @@ one cluster to all the others. See [Syncing datasets](syncing-datasets.md).
 
 ## Adapt the job scripts
 
-`cluv init` creates two job scripts in `scripts/`. Both are plain `sbatch` scripts that run the
+`cluv init` creates job scripts in `scripts/`. They are plain `sbatch` scripts that run the
 command you pass after `--` with `uv run`:
 
 - **`job.sh`**: the default job script (set by `job_script_path`), used when you don't pass one to
-  `cluv submit`. Runs directly from the synced project folder. Good for short and simple jobs that
-  start quickly.
-- **`safe_job.sh`**: clones the exact commit you submitted into `$SLURM_TMPDIR` before running, so
-  a later `cluv sync` can't change the code under a job that is still queued.
+  `cluv submit`. Its resources work on the clusters that allocate cores and memory (Mila and most
+  DRAC/PAICE clusters).
+- **`job_<cluster>.sh`**: the job scripts of the clusters that allocate whole nodes or reject
+  `--mem` (TamIA, Trillium, Trillium GPU). The generated config sets them as `job_script_path` of
+  these clusters.
+- **`run.sh`**: the body shared by the job scripts. It clones the exact commit you submitted into
+  `$SLURM_TMPDIR` before running, so a later `cluv sync` can't change the code under a job that is
+  still queued.
 
-Keep these two as simple references. When your jobs need something more specific (more resources,
+Keep these as simple references. When your jobs need something more specific (more resources,
 modules, setup steps, ...), add a new job script rather than editing them. Make sure it forwards its
 arguments to your program with `"$@"`, then pass it to `cluv submit` or make it the default:
 
@@ -252,9 +256,10 @@ cluv sync                          # Copy the results back into `logs/` (once th
 ```
 
 !!! note
-    `cluv submit` refuses to submit a job when your working directory has uncommitted changes
-    (untracked files are ignored), so that every job can be traced back to the exact commit it ran
-    with. Commit your changes first, or pass `--autocommit` to let cluv commit them for you.
+    `cluv submit` refuses to submit a job when your working directory has uncommitted changes, so
+    that every job can be traced back to the exact commit it ran with. Commit your changes first,
+    or pass `--autocommit` to let cluv commit them for you. Untracked files don't block the
+    submission, but they don't reach the cluster either: `cluv submit` lists them in a warning.
 
 ## Next steps
 
@@ -262,5 +267,5 @@ cluv sync                          # Copy the results back into `logs/` (once th
   complete multi-node, multi-GPU training project, ready to run on every cluster.
 - [Configuring job submission](submit/config.md): merge rules, multiple job configurations,
   and what cluv injects into every job.
-- [Racing clusters with `cluv submit first`](submit/racing-clusters.md).
+- [Picking the earliest cluster with `cluv submit first`](submit/racing-clusters.md).
 - [Hydra launcher](../hydra-launcher.md): launch Hydra sweeps on remote clusters.

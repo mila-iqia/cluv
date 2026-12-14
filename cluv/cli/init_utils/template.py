@@ -12,7 +12,7 @@ from pathlib import Path
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 # Repository root when running cluv from a source checkout.
 REPO_ROOT = Path(__file__).resolve().parents[3]
-# The clusters run by Mila (not the Alliance), where jobs usually don't need a Slurm account.
+# The clusters run by Mila where jobs usually don't need a Slurm account.
 MILA_CLUSTERS = ("mila", "lynx")
 
 

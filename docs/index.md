@@ -74,8 +74,7 @@ cluv --help
 ### Dispatch jobs to different Slurm clusters
 - [`cluv submit`](commands.md#cluv-submit)` <cluster> job.sh`: Sync the project and submit a job on
   a cluster.
-- `cluv submit first job.sh`: Submit the job on every configured cluster at once, keep whichever
-  one starts running first, and cancel the rest.
+- `cluv submit first job.sh`: Submit the job on the cluster where it would start the earliest.
 - [`cluv run`](commands.md#cluv-run)` <cluster> -- ls logs`: Sync the project and run a command in the
   project folder on a cluster.
 - [`cluv clean`](commands.md#cluv-clean): Remove results from the clusters once they've been

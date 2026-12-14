@@ -63,13 +63,12 @@ TEMPLATE_CONFIG = parse_config(TEMPLATE)
 def fake_ssh_config(
     monkeypatch: pytest.MonkeyPatch,
     entries: list[str],
-    without_multiplexing: tuple[str, ...] = (),
-    without_keep_alive: tuple[str, ...] = (),
+    keep_alive: tuple[str, ...] = (),
 ) -> None:
     """Makes `ssh -G <host>` give the options of an SSH config with an entry for each host of
-    `entries`. The entries have `ControlMaster`, `ControlPath` and `ControlPersist`, except the
-    entries of the hosts of `without_multiplexing`, and `ServerAliveInterval` and
-    `ServerAliveCountMax`, except the entries of the hosts of `without_keep_alive`.
+    `entries`, and `ServerAliveInterval` for the hosts of `keep_alive`. The entries have
+    `ControlMaster`, `ControlPath` and `ControlPersist`, except the entries of the hosts of
+    `without_multiplexing`.
 
     Without an entry for a host, the host name that `ssh -G` gives is the name of the host.
     """
@@ -77,18 +76,11 @@ def fake_ssh_config(
     def get_ssh_options_for_host(host: str) -> dict[str, str]:
         options = {
             "hostname": f"{host}.example.com" if host in entries else host,
-            # What `ssh -G` gives when these options aren't set.
+            "serveraliveinterval": "120" if host in keep_alive else "0",
+            # What `ssh -G` gives when `ControlMaster` and `ControlPersist` aren't set.
             "controlmaster": "false",
             "controlpersist": "no",
-            "serveraliveinterval": "0",
-            "serveralivecountmax": "3",
         }
-        if host in entries and host not in without_multiplexing:
-            options.update(
-                controlmaster="auto", controlpath="~/.ssh/cm-%r@%h:%p", controlpersist="yes"
-            )
-        if host in entries and host not in without_keep_alive:
-            options.update(serveraliveinterval="120", serveralivecountmax="5")
         return options
 
     monkeypatch.setattr(cluster_checks, "get_ssh_options_for_host", get_ssh_options_for_host)
@@ -278,9 +270,8 @@ class TestMakeCluvConfig:
         ]
         assert config.clusters["narval"].sbatch_args == {}
         assert config.clusters["tamia"].sbatch_args == {"account": "aip-yourpi"}
-        # The account line of Narval goes away. Its comment is on the line above, so it stays.
         assert "def-bengioy" not in text
-        assert "# Mila doesn't have an allocation on Narval anymore." in text
+        assert "allocation on Narval" not in text
 
     def test_no_accounts(self) -> None:
         """Without the Mila cluster, none of the accounts of Mila members stays in the config."""

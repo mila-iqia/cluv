@@ -1074,6 +1074,30 @@ class TestSubmitCliParsing:
         assert "not allowed with argument --extra" in capsys.readouterr().err
         mock_submit.assert_not_called()
 
+    @pytest.mark.parametrize(
+        "args",
+        [["--extra"], ["--extra", "--time=1:00:00"], ["--no-extra"]],
+        ids=["last", "before-an-option", "no-extra"],
+    )
+    def test_extra_without_a_name_is_rejected(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        args: list[str],
+    ) -> None:
+        """Written after the job script, `--extra` takes the next token as its name. Without one,
+        or with an option there, `main` stops with the error of argparse, as `cluv sync` does."""
+        monkeypatch.setattr(
+            cluv_main, "submit", mock_submit := mock.AsyncMock(spec=cluv_main.submit)
+        )
+
+        with pytest.raises(SystemExit) as exc_info:
+            cluv_main.main(["submit", "tamia", "job.sh", *args])
+
+        assert exc_info.value.code == 2
+        assert "expected one argument" in capsys.readouterr().err
+        mock_submit.assert_not_called()
+
 
 async def test_failed_sync_commands_are_logged(tmp_path: Path) -> None:
     log_path = tmp_path / "log.txt"

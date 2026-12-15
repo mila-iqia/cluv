@@ -149,8 +149,13 @@ def main(argv: list[str] | None = None) -> None:
                     name, eq, value = arg.partition("=")
                     if name != f"--{dashed}":
                         remaining_sbatch_args.append(arg)
-                    elif eq or (value := next(sbatch_args, None)) is not None:
-                        args_dict[flag] = [*(args_dict[flag] or []), value]
+                        continue
+                    if not eq:
+                        # Same error as argparse when the next token is missing or is an option.
+                        value = next(sbatch_args, None)
+                        if value is None or value.startswith("-"):
+                            submit_parser.error(f"argument --{dashed}: expected one argument")
+                    args_dict[flag] = [*(args_dict[flag] or []), value]
                 args_dict["sbatch_args"] = remaining_sbatch_args
                 continue
             remaining_sbatch_args = []

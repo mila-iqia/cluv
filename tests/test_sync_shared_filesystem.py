@@ -169,7 +169,12 @@ async def test_sync_only_syncs_once_but_returns_every_remote(monkeypatch: pytest
     assert {r.hostname for r in remotes} == {"trillium", "trillium-gpu"}
     # ...but the actual sync work only ran once, for the cluster that "wins" the shared group.
     mock_sync_per_cluster_part.assert_awaited_once_with(
-        mock.ANY, sync_datasets=False, sync_results=False
+        mock.ANY,
+        sync_datasets=False,
+        sync_results=False,
+        extras=None,
+        all_extras=False,
+        no_extras=None,
     )
     assert mock_sync_per_cluster_part.await_args.args[0].hostname == "trillium"
 

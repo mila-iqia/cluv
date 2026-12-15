@@ -20,5 +20,10 @@ def test_sync_fetch_results_flag(
     cluv_main.main(["sync", "tamia", *extra_args])
 
     mock_sync.assert_awaited_once_with(
-        clusters=["tamia"], sync_datasets=True, fetch_results=fetch_results
+        clusters=["tamia"],
+        sync_datasets=True,
+        fetch_results=fetch_results,
+        extras=None,
+        all_extras=False,
+        no_extras=None,
     )

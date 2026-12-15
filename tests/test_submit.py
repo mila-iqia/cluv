@@ -1,3 +1,4 @@
+import datetime
 import importlib
 import shlex
 import shutil
@@ -1512,6 +1513,52 @@ def would_start_at(start: str) -> subprocess.CompletedProcess[str]:
     stderr)."""
     stderr = f"sbatch: Job 42 to start at {start} using 1 processors on nodes cn-a001"
     return subprocess.CompletedProcess((), returncode=0, stdout="", stderr=stderr)
+
+
+START = datetime.datetime(2026, 1, 1, 10, tzinfo=datetime.UTC)
+
+
+@pytest.mark.parametrize(
+    ("sbatch_args", "start_time", "expected_comment"),
+    [
+        ({}, START, "cluv estimated start: 2026-01-01T10:00:00Z"),
+        ({}, None, "cluv estimated start: unknown"),
+        ({"comment": "my run"}, START, "my run; cluv estimated start: 2026-01-01T10:00:00Z"),
+        ({"comment": "my run"}, None, "my run; cluv estimated start: unknown"),
+        (
+            {"comment": """it's a "test" """.strip()},
+            START,
+            """it's a "test"; cluv estimated start: 2026-01-01T10:00:00Z""",
+        ),
+    ],
+)
+def test_add_start_time_comment(
+    sbatch_args: SbatchArgs, start_time: datetime.datetime | None, expected_comment: str
+) -> None:
+    """The estimated start time (or `unknown`) becomes the job's comment, appended to the user's
+    own if any."""
+    sbatch_command = cluv.cli.submit.get_sbatch_command(
+        job_script=PurePosixPath("job.sh"),
+        sbatch_args={"time": "1:00:00", **sbatch_args},
+        program_args=[],
+        env_vars={},
+    )
+    submission = cluv.cache.Submission(
+        cluster="mila",
+        remote=None,
+        job_script=Path("job.sh"),
+        sbatch_args=sbatch_args,
+        program_args=[],
+        sbatch_command=sbatch_command,
+        n_chunks=None,
+        git_commit="abc",
+    )
+    commented = cluv.cli.submit.add_start_time_comment(submission, start_time)
+
+    # What `sbatch` gets once the cluster's login shell has parsed the command.
+    [inner_command] = shlex.split(commented.sbatch_command)[3:]
+    comments = [arg for arg in shlex.split(inner_command) if arg.startswith("--comment=")]
+    assert comments == [f"--comment={expected_comment}"]
 
 
 async def test_submit_picks_the_allocation_that_starts_first(

@@ -27,6 +27,7 @@ from cluv.cli.sync import (
     get_cluster_to_remote,
     sync_common_part,
     sync_per_cluster_part,
+    uv_sync_extras_args,
 )
 from cluv.config import ClusterConfig, find_pyproject, get_cluv_config
 from cluv.remote import Remote, command_log_files, run
@@ -187,8 +188,7 @@ async def submit(
     Everything else (logs, the live jobs table, command outputs) is silenced, as with `--quiet`.
 
     `extras`, `all_extras` and `no_extras` are passed to the `uv sync` of the sync that precedes the
-    submission, as in `cluv sync`: the job's own `uv sync` builds its venv from the uv cache that
-    this one warms, which matters when the compute nodes are offline.
+    submission, as in `cluv sync`, and to the job's own `uv sync`, in `scripts/run.sh`.
 
     Returns None if the submission failed.
     """
@@ -219,6 +219,7 @@ async def submit(
                 chunking=chunking,
                 vram=vram,
                 git_commit=git_commit,
+                uv_sync_args=uv_sync_extras_args(extras, all_extras, no_extras),
             )
             for cluster_name, remote in cluster_to_remote.items()
         }
@@ -487,6 +488,7 @@ async def get_submissions(
     chunking: int | None,
     git_commit: str,
     vram: str | None = None,
+    uv_sync_args: list[str] | None = None,
 ) -> list[Submission]:
     """Expand the possible job configurations for a cluster. Returns a list of `Submission` objects.
 
@@ -503,7 +505,10 @@ async def get_submissions(
 
     # Get job vars
     job_env_vars = get_job_env_vars(
-        cluster=cluster, git_commit=git_commit, cluster_config=cluster_config
+        cluster=cluster,
+        git_commit=git_commit,
+        cluster_config=cluster_config,
+        uv_sync_args=uv_sync_args,
     )
 
     # Get local job script
@@ -673,10 +678,17 @@ def double_quote(value: str) -> str:
 
 
 def get_job_env_vars(
-    cluster: str, git_commit: str, cluster_config: ClusterConfig
+    cluster: str,
+    git_commit: str,
+    cluster_config: ClusterConfig,
+    uv_sync_args: list[str] | None = None,
 ) -> dict[str, str]:
     env_vars = cluster_config.env.copy()
     env_vars["GIT_COMMIT"] = git_commit
+    if uv_sync_args:
+        # For the `uv sync` of `scripts/run.sh`. Commas, since these values can't hold spaces (see
+        # `get_sbatch_command`).
+        env_vars["CLUV_UV_SYNC_ARGS"] = ",".join(uv_sync_args)
     # Tell the job which cluster config it is running under, so that `cluv.job` / `cluv.config`
     # resolve the same `[tool.cluv.clusters.<name>]` section that we used to submit it. The cluster
     # can't always be identified from inside the job: a job submitted to `trillium-gpu` reports

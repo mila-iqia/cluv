@@ -428,14 +428,26 @@ async def run_uv_sync(
     project_state.last_uv_sync_extras_flags = extras_flags
 
 
+def uv_sync_extras_args(
+    extras: list[str] | None, all_extras: bool, no_extras: list[str] | None = None
+) -> list[str]:
+    """The `--extra`, `--all-extras` and `--no-extra` arguments of `uv sync`, which checks them."""
+    args = []
+    for extra in extras or []:
+        args += ["--extra", extra]
+    if all_extras:
+        args.append("--all-extras")
+    for extra in no_extras or []:
+        args += ["--no-extra", extra]
+    return args
+
+
 def _uv_sync_extras_flags(
     extras: list[str] | None, all_extras: bool, no_extras: list[str] | None = None
 ) -> str:
-    """The `--extra`/`--all-extras`/`--no-extra` flags to append to the `uv sync` command (with a
-    leading space), or an empty string when there are none. `uv sync` itself checks them."""
-    flags = "".join(f" --extra {extra}" for extra in extras or [])
-    flags += " --all-extras" if all_extras else ""
-    return flags + "".join(f" --no-extra {extra}" for extra in no_extras or [])
+    """The `uv_sync_extras_args` to append to the `uv sync` command (with a leading space), or an
+    empty string when there are none."""
+    return "".join(f" {arg}" for arg in uv_sync_extras_args(extras, all_extras, no_extras))
 
 
 async def install_uv(remote: Remote, project_state: ProjectStateOnCluster):

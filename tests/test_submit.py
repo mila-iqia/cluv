@@ -1848,6 +1848,58 @@ async def test_extras_are_passed_down_to_uv_sync(
     assert (kwargs["extras"], kwargs["all_extras"], kwargs["no_extras"]) == (["a"], True, ["sim"])
 
 
+async def test_extras_reach_the_job_through_an_env_var(
+    monkeypatch: pytest.MonkeyPatch,
+    mock_current_cluster: str,
+    cluv_project_dir: Path,
+    no_active_remotes,
+) -> None:
+    """The job runs its own `uv sync`, in `scripts/run.sh`, which needs the extras too. `submit`
+    exports them in `CLUV_UV_SYNC_ARGS`, separated by commas."""
+    monkeypatch.setattr(
+        cluv.cli.submit,
+        ensure_clean_git_state.__name__,
+        lambda *args, **kwargs: "dummy_git_commit",
+    )
+    here = mock_current_cluster
+    monkeypatch.setenv("CC_CLUSTER", here)
+    sbatch_commands = []
+
+    async def fake_run(
+        program_and_args: tuple[str, ...], **kwargs
+    ) -> subprocess.CompletedProcess[str]:
+        full_command = shlex.join(program_and_args)
+        if "sbatch --test-only" in full_command:
+            return would_start_at("2026-01-01T10:00:00")
+        if "sbatch --parsable" in full_command:
+            sbatch_commands.append(full_command)
+            return subprocess.CompletedProcess(
+                program_and_args, returncode=0, stdout="123", stderr=""
+            )
+        raise AssertionError(f"Unexpected command: {full_command}")
+
+    run_name = cluv.remote.run.__name__
+    for module in (cluv.remote, cluv.slurm, cluv.cli.submit):
+        monkeypatch.setattr(module, run_name, unittest.mock.AsyncMock(wraps=fake_run))
+
+    job_script = cluv_project_dir / "my_script.sh"
+    job_script.write_text("#!/bin/bash\necho Hello World\n")
+
+    job = await submit(
+        cluster=here,
+        job_script=job_script,
+        sbatch_args=[],
+        program_args=[],
+        _skip_sync=True,
+        extras=["embed"],
+        no_extras=["sim"],
+    )
+
+    assert job
+    (sbatch_command,) = sbatch_commands
+    assert "CLUV_UV_SYNC_ARGS=--extra,embed,--no-extra,sim" in sbatch_command
+
+
 def test_submit_exits_nonzero_when_every_submission_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

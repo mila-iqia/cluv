@@ -114,7 +114,13 @@ async def test_submit(remote: Remote):
         job_script=Path("scripts/job.sh"),
         # Enough time to clone the project and run `uv sync` (see scripts/run.sh).
         sbatch_args=["--time=00:05:00"],
-        program_args=["python", "--version"],
+        # The job's own `uv sync` has to install the `hydra` extra, or the import fails.
+        program_args=[
+            "python",
+            "-c",
+            "import hydra, platform; print('Python', platform.python_version())",
+        ],
+        extras=["hydra"],
     )
     cluster = remote.hostname
     assert isinstance(job, Job)
@@ -151,8 +157,8 @@ async def test_submit(remote: Remote):
         else:
             pytest.fail(f"Submitted job {job_id} ended with unexpected status: {job_state!r}")
 
-        # With an extra: `uv sync` re-runs (same commit as `submit`'s sync, but different extras).
-        await sync(clusters=[remote.hostname], extras=["hydra"])
+        # Without the extra: `uv sync` re-runs (same commit as `submit`'s sync, but different extras).
+        await sync(clusters=[remote.hostname])
 
         # TODO: get the results dir based on the `job` object somehow, instead of assuming
         # {cluster}_{job_id} which is just the default for a 'regular' job (no chunking or packing).

@@ -276,9 +276,9 @@ cluv submit <cluster> [<job.sh>] [options] [sbatch-args...] [-- program-args...]
     sooner when the results are large or slow to read, and fetch them later with `cluv sync`.
 
 `--extra <extra>`, `--all-extras`, `--no-extra <extra>`
-:   Passed to the `uv sync` run by the sync that precedes the submission, as in [`cluv sync`](#cluv-sync).
-    Give the extras that the job needs: its own `uv sync` builds its environment from the uv cache that this
-    one populates, which matters on clusters whose compute nodes have no internet access.
+:   Passed to the `uv sync` run by the sync that precedes the submission, as in [`cluv sync`](#cluv-sync),
+    and to the `uv sync` that `scripts/run.sh` runs in the job. The job gets them in the
+    `CLUV_UV_SYNC_ARGS` environment variable, separated by commas (e.g. `--extra,embed`).
 
 `--vram=<amount>`
 :   The amount of GPU memory your job needs, for example `--vram=10GB`. One job is submitted for

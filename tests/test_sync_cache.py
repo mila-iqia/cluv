@@ -89,3 +89,32 @@ async def test_uv_sync_extras_flags_and_rerun_when_they_change(monkeypatch: pyte
     await sync_module.run_uv_sync(remote, path, state, all_extras=True, no_extras=["sim"])
     assert remote.run.await_count == 2
     assert remote.run.await_args.args[0].endswith("sync --quiet --all-extras --no-extra sim'")
+
+
+async def _run_uv_sync_and_save(cluster: str, extras: list[str] | None) -> bool:
+    """Run `run_uv_sync` for `cluster` and save its state, as `sync_per_cluster_part` does.
+
+    Returns whether `uv sync` ran.
+    """
+    remote = mock.Mock(hostname=cluster, run=mock.AsyncMock())
+    state = read_cache().project_states.get(cluster) or ProjectStateOnCluster()
+    await sync_module.run_uv_sync(remote, PurePosixPath("/home/me/proj"), state, extras=extras)
+    cache = read_cache()
+    cache.project_states[cluster] = state
+    write_cache(cache)
+    return remote.run.await_count == 1
+
+
+async def test_uv_sync_reruns_after_a_uv_sync_through_a_cluster_sharing_the_filesystem(
+    fake_cache_dir, monkeypatch: pytest.MonkeyPatch
+):
+    """trillium and trillium-gpu share one `.venv`. A `uv sync` through one of them changes it for
+    the other, whose next sync must run `uv sync` again, even with the same commit and extras."""
+    monkeypatch.setattr(sync_module.subprocess, "getoutput", lambda cmd: "abc123")
+
+    assert await _run_uv_sync_and_save("trillium", extras=["embed"])
+    # Nothing stored for trillium-gpu yet: `uv sync` runs, and removes `embed` from the `.venv`.
+    assert await _run_uv_sync_and_save("trillium-gpu", extras=None)
+    # Same commit and extras as the last `uv sync` of trillium, but `embed` is gone: runs again.
+    assert await _run_uv_sync_and_save("trillium", extras=["embed"])
+    assert not await _run_uv_sync_and_save("trillium", extras=["embed"])

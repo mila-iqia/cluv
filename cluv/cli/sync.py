@@ -426,6 +426,25 @@ async def run_uv_sync(
     )
     project_state.last_uv_sync_git_commit = current_git_commit
     project_state.last_uv_sync_extras_flags = extras_flags
+    _forget_uv_sync_of_clusters_sharing_a_filesystem_with(remote.hostname)
+
+
+def _forget_uv_sync_of_clusters_sharing_a_filesystem_with(cluster: str) -> None:
+    """Make the next sync of the clusters that share the filesystem of `cluster` run `uv sync`.
+
+    They share its `.venv`, which the `uv sync` just run on `cluster` changed. Without this, their
+    next sync would compare the commit and extras with their own last `uv sync`, and could skip
+    the `uv sync` that their extras need.
+    """
+    group = next((g for g in CLUSTERS_SHARING_A_FILESYSTEM if cluster in g), None)
+    if group is None:
+        return
+    cache = read_cache()
+    for other_cluster in group - {cluster}:
+        other_state = cache.project_states.get(other_cluster)
+        if other_state is not None:
+            other_state.last_uv_sync_git_commit = None
+    write_cache(cache)
 
 
 def uv_sync_extras_args(

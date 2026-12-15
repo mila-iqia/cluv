@@ -208,7 +208,8 @@ cluv sync [clusters] [--sync-datasets | --no-sync-datasets] [--fetch-results | -
 :   Passed as is to the `uv sync` run on each cluster. `--extra` can be repeated, and cannot be
     combined with `--all-extras`. `--no-extra` excludes an extra, e.g. `--all-extras --no-extra sim`.
     `uv sync` removes the extras that aren't requested, so changing these re-runs `uv sync` even on
-    an unchanged commit.
+    an unchanged commit. Dependency groups need no flag: list them in `default-groups` under
+    `[tool.uv]` (e.g. `default-groups = ["embed"]`), and every `uv sync` installs them, in the jobs too.
 
 `--fetch-results`, `--no-fetch-results`
 :   Fetch each cluster's results back to this machine. Enabled by default. Use

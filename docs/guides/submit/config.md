@@ -69,7 +69,7 @@ When submitting to any other cluster, the global values apply.
 
 The list form of `sbatch_args` isn't limited to switching between `--account` values. Any sbatch
 flags can differ between entries, so use it whenever you have several valid configurations for a
-cluster and want `cluv` to try them all and keep whichever starts first. Typical cases:
+cluster and want `cluv` to use whichever would start first. Typical cases:
 
 - more than one allocation (through two supervisors, or a `def-` and an `rrg-` account of the same group)
 - different GPU types, when one model tends to be less contended than another
@@ -94,8 +94,8 @@ account = "def-bengioy"
 time = "24:00:00"       # this allocation allows longer jobs
 ```
 
-Or without touching `account` at all - here trying an A100 first, and falling back to whichever
-other GPU type frees up first:
+Or without touching `account` at all - here using whichever of an A100 or an RTX8000 would be
+available first:
 
 ```toml title="pyproject.toml"
 [tool.cluv.clusters.mila]
@@ -109,26 +109,25 @@ Each entry is merged on top of the global `[tool.cluv.sbatch_args]` independentl
 by every entry of a cluster are best kept in the global section (there is no per-cluster "shared"
 section: a `sbatch_args` list *replaces* the single-flag-set form).
 
-`cluv submit fir` then submits **one job per entry**, waits until one of them starts, and
-cancels the others - exactly what [`cluv submit first`](../../commands.md#cluv-submit) does across
+`cluv submit fir` then asks Slurm when each entry would start (with `sbatch --test-only`, which
+validates the job without queuing it), and submits **only the entry that would start the
+earliest** - exactly what [`cluv submit first`](../../commands.md#cluv-submit) does across
 clusters. This is useful whenever you can't predict which configuration will be scheduled first: a
 `def-` allocation often starts sooner when the group has been using a lot of compute recently, and
 the same reasoning applies to a less-requested GPU type or a shorter walltime bucket.
 
 ```console
 $ cluv submit fir job.sh
-                                      Waiting for jobs to cancel...
-╭─────────┬────────┬───────────┬────────────────────────────────────────────────────────────────╮
-│ Cluster │ Job ID │ Status    │ Command                                                        │
-├─────────┼────────┼───────────┼────────────────────────────────────────────────────────────────┤
-│ fir     │ 1234   │ RUNNING   │ bash --login -c '(...) --time=3:00:00 --account=def-bengioy    │
-│         │        │           │  '--output=$SCRATCH/logs/cluv/fir_%j/slurm-%j.out'             │
-│         │        │           │ '--chdir=$HOME/my_project'                                     │
-├─────────┼────────┼──--───────┼────────────────────────────────────────────────────────────────┤
-│ fir     │ 1235   │ CANCELLED │ bash --login -c '(...) --time=3:00:00 --account=rrg-bengioy-ad │
-│         │        │           │ '--output=$SCRATCH/logs/fir_%j/slurm-%j.out'                   │
-│         │        │           │ '--chdir=$HOME/my_project'                                     │
-╰─────────┴────────┴───────────┴────────────────────────────────────────────────────────────────╯
+                                         Submitting jobs...
+╭─────────┬────────┬───────────┬──────────────────┬──────────────────────────────────────────────────╮
+│ Cluster │ Job ID │ Status    │ Estimated start  │ Command                                          │
+├─────────┼────────┼───────────┼──────────────────┼──────────────────────────────────────────────────┤
+│ fir     │ 1234   │ SUBMITTED │ 2026-12-09 10:02 │ bash --login -c '(...) --time=3:00:00            │
+│         │        │           │                  │ --account=def-bengioy (...)'                     │
+├─────────┼────────┼───────────┼──────────────────┼──────────────────────────────────────────────────┤
+│ fir     │ -      │ SKIPPED   │ 2026-12-09 14:30 │ bash --login -c '(...) --time=3:00:00            │
+│         │        │           │                  │ --account=rrg-bengioy-ad (...)'                  │
+╰─────────┴────────┴───────────┴──────────────────┴──────────────────────────────────────────────────╯
 Successfully submitted job 1234 on cluster fir.
 ```
 

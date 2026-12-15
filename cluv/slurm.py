@@ -23,8 +23,6 @@ FAILED_JOB_STATES = [
     "PREEMPTED",
     "TIMEOUT",
 ]
-# States in which a job is done for good (it won't run, or run again).
-TERMINAL_JOB_STATES = [*FAILED_JOB_STATES, "COMPLETED"]
 
 
 @dataclass
@@ -97,23 +95,6 @@ def parse_slurm_time(time: str) -> timedelta:
         raise ValueError(f"Could not parse time value: {time}")
 
     return timedelta(days=days, hours=hours, minutes=minutes, seconds=seconds)
-
-
-async def get_job_states_with_sacct(remote: Remote | None, jobs: list[int]) -> list[str]:
-    """Run sacct on the given job id(s) and return the output as a list of lines."""
-    if not jobs:
-        return []
-    jobs_str = ",".join(str(job) for job in jobs)
-    sacct_command = f"bash --login -c 'sacct -j {jobs_str} --format=JobID,State --parsable2 --noheader --allocations'"
-    if remote:
-        output = await remote.get_output(sacct_command, hide=True)
-    else:
-        result = await run(tuple(shlex.split(sacct_command)), hide=True)
-        output = result.stdout.strip()
-    # Need to unpack and assign the states to the right JobIDs, because sacct actually
-    # outputs states in increasing order of Job IDs!
-    job_id_to_state = parse_sacct_job_states(output)
-    return [job_id_to_state[job_id] for job_id in jobs]
 
 
 def parse_sacct_job_states(output: str) -> dict[int, str]:

@@ -58,6 +58,7 @@ results_path = "$SCRATCH/logs/hydra_example"
 
 [tool.cluv.clusters.killarney]
 project_dir = "$SCRATCH/repos/cluv/examples/hydra_example"
+sbatch_args = { account = "aip-bengioy" }
 
 [tool.cluv.clusters.vulcan]
 

@@ -54,6 +54,7 @@ env = { UV_OFFLINE = "0", WANDB_MODE = "online" }
 # ("Submitting jobs from directories residing in /home is not permitted"), so the project lives on
 # $SCRATCH there instead of the default $HOME location.
 project_dir = "$SCRATCH/repos/cluv/examples/pytorch-example"
+sbatch_args = { account = "aip-bengioy" }
 
 [tool.cluv.clusters.vulcan]
 

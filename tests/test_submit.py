@@ -1033,23 +1033,46 @@ class TestSubmitCliParsing:
         assert mock_submit.call_args.kwargs["fetch_results"] is False
         assert mock_submit.call_args.kwargs["sbatch_args"] == ["--time=1:00:00"]
 
-    def test_extras_flags_are_passed_to_submit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize(
+        ("extras_args", "expected"),
+        [
+            (["--extra", "a", "--time=1:00:00", "--extra=b"], (["a", "b"], False, None)),
+            (["--all-extras", "--time=1:00:00", "--no-extra", "sim"], (None, True, ["sim"])),
+        ],
+    )
+    def test_extras_flags_are_passed_to_submit(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        extras_args: list[str],
+        expected: tuple[list[str] | None, bool, list[str] | None],
+    ) -> None:
         """`--extra` (repeatable), `--all-extras` and `--no-extra` reach `submit`, also after the
         job script (where they end up in `sbatch_args` first)."""
         monkeypatch.setattr(
             cluv_main, "submit", mock_submit := mock.AsyncMock(spec=cluv_main.submit)
         )
 
-        cluv_main.main(
-            ["submit", "tamia", "job.sh", "--extra", "a", "--extra=b", "--time=1:00:00"]
-            + ["--all-extras", "--no-extra", "sim"]
-        )
+        cluv_main.main(["submit", "tamia", "job.sh", *extras_args])
 
         kwargs = mock_submit.call_args.kwargs
-        assert kwargs["extras"] == ["a", "b"]
-        assert kwargs["all_extras"] is True
-        assert kwargs["no_extras"] == ["sim"]
+        assert (kwargs["extras"], kwargs["all_extras"], kwargs["no_extras"]) == expected
         assert kwargs["sbatch_args"] == ["--time=1:00:00"]
+
+    def test_extra_with_all_extras_is_rejected(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Written after the job script, `--extra` and `--all-extras` escape argparse's check of
+        their mutually exclusive group, so `main` checks them itself, as `cluv sync` does."""
+        monkeypatch.setattr(
+            cluv_main, "submit", mock_submit := mock.AsyncMock(spec=cluv_main.submit)
+        )
+
+        with pytest.raises(SystemExit) as exc_info:
+            cluv_main.main(["submit", "tamia", "job.sh", "--extra", "a", "--all-extras"])
+
+        assert exc_info.value.code == 2
+        assert "not allowed with argument --extra" in capsys.readouterr().err
+        mock_submit.assert_not_called()
 
 
 async def test_failed_sync_commands_are_logged(tmp_path: Path) -> None:

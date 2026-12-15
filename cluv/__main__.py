@@ -165,6 +165,10 @@ def main(argv: list[str] | None = None) -> None:
                 else:
                     remaining_sbatch_args.append(arg)
             args_dict["sbatch_args"] = remaining_sbatch_args
+        # argparse didn't check the flags rescued above, so it couldn't apply the mutually
+        # exclusive group of `--extra` and `--all-extras` (see `_add_extras_args`).
+        if args_dict["extras"] and args_dict["all_extras"]:
+            submit_parser.error("argument --all-extras: not allowed with argument --extra")
         args_dict["program_args"] = submit_program_args
 
     if subcommand == "status" and quiet:

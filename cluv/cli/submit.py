@@ -448,10 +448,10 @@ def add_start_time_comment(
 
     # If a comment is already set, append the cluv comment to it in the command, else add one.
     if user_comment := submission.sbatch_args.get("comment"):
-        user_comment = in_command(f"--comment={user_comment}")
-        assert user_comment in submission.sbatch_command, (user_comment, submission.sbatch_command)
+        user_flag = in_command(f"--comment={user_comment}")
+        assert user_flag in submission.sbatch_command, (user_flag, submission.sbatch_command)
         sbatch_command = submission.sbatch_command.replace(
-            user_comment, in_command(f"--comment={user_comment}; {cluv_comment}"), 1
+            user_flag, in_command(f"--comment={user_comment}; {cluv_comment}"), 1
         )
     else:
         comment = in_command(f"--comment={cluv_comment}")

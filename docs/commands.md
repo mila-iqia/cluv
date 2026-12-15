@@ -280,6 +280,9 @@ cluv submit <cluster> [<job.sh>] [options] [sbatch-args...] [-- program-args...]
 :   Passed to the `uv sync` run by the sync that precedes the submission, as in [`cluv sync`](#cluv-sync),
     and to the `uv sync` that `scripts/run.sh` runs in the job. The job gets them in the
     `CLUV_UV_SYNC_ARGS` environment variable, separated by commas (e.g. `--extra,embed`).
+    `cluv submit` keeps `--extra` for itself: to use the `--extra` option of `sbatch`, write
+    `#SBATCH --extra=...` in the job script, or `extra = "..."` in the
+    [`sbatch_args`](guides/submit/config.md#config-fields-used-by-cluv-submit) of the config.
 
 `--vram=<amount>`
 :   The amount of GPU memory your job needs, for example `--vram=10GB`. One job is submitted for

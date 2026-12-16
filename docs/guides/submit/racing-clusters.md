@@ -39,7 +39,8 @@ syncs the project to all of them.
 job and estimates when it would start, without queuing it. A submission that Slurm rejects is
 dropped.
 3. cluv submits only the one that would start the earliest, with that estimate as its Slurm
-comment. If you set a `comment` yourself, the estimate is appended to it, after a `; `.
+comment. If you set a `comment` in `sbatch_args`, the estimate is appended to it, after a `; `.
+A `#SBATCH --comment` line in the job script is replaced by the estimate.
 
 The comment has the format `cluv estimated start: <YYYY-MM-DDTHH:MM:SS>Z`, with `unknown` in place of the
 time when Slurm gave no estimate. The time is always in

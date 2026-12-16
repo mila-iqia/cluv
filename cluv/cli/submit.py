@@ -439,15 +439,30 @@ def add_start_time_comment(
     UTC (the trailing ``Z``), e.g. ``cluv estimated start: 2026-09-16T12:10:41Z``: the same instant
     whichever cluster (and timezone) the job ends up on.
 
-    The submission is left as is when there is no estimate, or when the user set their own comment.
+    When the user set their own comment, the estimate is appended to it, after a ``; ``.
     """
-    if start_time is None or "comment" in submission.sbatch_args or "C" in submission.sbatch_args:
-        return submission
-
-    comment = f'"--comment=cluv estimated start: {start_time:%Y-%m-%dT%H:%M:%SZ}"'
-    sbatch_command = submission.sbatch_command.replace(
-        "sbatch --parsable ", f"sbatch --parsable {comment} ", 1
+    cluv_comment = (
+        f"cluv estimated start: {start_time:%Y-%m-%dT%H:%M:%SZ}"
+        if start_time
+        else "cluv estimated start: unknown"
     )
+
+    def in_command(flag: str) -> str:
+        # How `get_sbatch_command` writes a flag: double-quoted, inside a `shlex.quote`d command.
+        return double_quote(flag).replace("'", "'\"'\"'")
+
+    # If a comment is already set, append the cluv comment to it in the command, else add one.
+    if user_comment := submission.sbatch_args.get("comment"):
+        user_flag = in_command(f"--comment={user_comment}")
+        assert user_flag in submission.sbatch_command, (user_flag, submission.sbatch_command)
+        sbatch_command = submission.sbatch_command.replace(
+            user_flag, in_command(f"--comment={user_comment}; {cluv_comment}"), 1
+        )
+    else:
+        comment = in_command(f"--comment={cluv_comment}")
+        sbatch_command = submission.sbatch_command.replace(
+            "sbatch --parsable ", f"sbatch --parsable {comment} ", 1
+        )
     return dataclasses.replace(submission, sbatch_command=sbatch_command)
 
 

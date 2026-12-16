@@ -1860,11 +1860,12 @@ async def test_submit_first_skips_a_cluster_that_fails_to_sync(
 async def test_extras_are_passed_down_to_uv_sync(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The extras given to `cluv submit` must reach the `uv sync` that its sync step runs on the
-    cluster, through the same functions as in a real `cluv submit`, like
-    `test_no_fetch_results_still_creates_the_results_dir`."""
+    """The extras of the config, adjusted by those given to `cluv submit`, must reach the
+    `uv sync` that its sync step runs on the cluster, through the same functions as in a real
+    `cluv submit`, like `test_no_fetch_results_still_creates_the_results_dir`."""
     config = CluvConfig(
         results_path="/scratch/me/results",
+        extras=["hydra"],
         clusters={"foo": PartialClusterConfig(project_dir="/home/me/proj")},
     )
     monkeypatch.setattr(sync_module, get_cluv_config.__name__, lambda: config)
@@ -1887,12 +1888,17 @@ async def test_extras_are_passed_down_to_uv_sync(
         sync_datasets=True,
         fetch_results=True,
         extras=["a"],
-        all_extras=True,
         no_extras=["sim"],
     )
 
-    kwargs = mock_run_uv_sync.await_args.kwargs
-    assert (kwargs["extras"], kwargs["all_extras"], kwargs["no_extras"]) == (["a"], True, ["sim"])
+    assert mock_run_uv_sync.await_args.kwargs["uv_sync_args"] == [
+        "--extra",
+        "hydra",
+        "--extra",
+        "a",
+        "--no-extra",
+        "sim",
+    ]
 
 
 async def test_extras_reach_the_job_through_an_env_var(
@@ -1901,8 +1907,11 @@ async def test_extras_reach_the_job_through_an_env_var(
     cluv_project_dir: Path,
     no_active_remotes,
 ) -> None:
-    """The job runs its own `uv sync`, in `scripts/run.sh`, which needs the extras too. `submit`
-    exports them in `CLUV_UV_SYNC_ARGS`, separated by commas."""
+    """The job runs its own `uv sync`, in `scripts/run.sh`, which needs the extras too: those of
+    the config, adjusted by the flags. `submit` exports them in `CLUV_UV_SYNC_ARGS`, separated by
+    commas."""
+    config = cluv.cli.submit.get_cluv_config().model_copy(update={"extras": ["hydra"]})
+    monkeypatch.setattr(cluv.cli.submit, get_cluv_config.__name__, lambda: config)
     monkeypatch.setattr(
         cluv.cli.submit,
         ensure_clean_git_state.__name__,
@@ -1944,7 +1953,7 @@ async def test_extras_reach_the_job_through_an_env_var(
 
     assert job
     (sbatch_command,) = sbatch_commands
-    assert "CLUV_UV_SYNC_ARGS=--extra,embed,--no-extra,sim" in sbatch_command
+    assert "CLUV_UV_SYNC_ARGS=--extra,hydra,--extra,embed,--no-extra,sim" in sbatch_command
 
 
 def test_submit_exits_nonzero_when_every_submission_fails(

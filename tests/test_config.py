@@ -384,6 +384,28 @@ cluster_link = "https://docs.alliancecan.ca/wiki/Narval"
         )
         assert cfg.get_cluster_config("mila").cluster_link is None
 
+    def test_cluster_extras_replace_the_global_ones(self, tmp_path: Path) -> None:
+        p = write_pyproject(
+            tmp_path,
+            """
+[tool.cluv]
+results_path = "logs"
+extras = ["hydra"]
+
+[tool.cluv.clusters.mila]
+extras = ["hydra", "cuda"]
+
+[tool.cluv.clusters.narval]
+extras = []
+
+[tool.cluv.clusters.rorqual]
+""",
+        )
+        cfg = load_cluv_config(p)
+        assert cfg.get_cluster_config("mila").extras == ["hydra", "cuda"]
+        assert cfg.get_cluster_config("narval").extras == []
+        assert cfg.get_cluster_config("rorqual").extras == ["hydra"]
+
 
 # ---------------------------------------------------------------------------
 # Real project config

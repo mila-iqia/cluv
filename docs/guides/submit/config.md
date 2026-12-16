@@ -12,6 +12,7 @@ This guide explains which config fields are used, how global and per-cluster val
 | `results_path` | global / per-cluster | Results directory to sync back to the current cluster. |
 | `env` | global / per-cluster | Extra environment variables exported before `sbatch` |
 | `sbatch_args` | global / per-cluster | Extra `sbatch` flags (e.g. `--time`, `--gpus`). Per-cluster, this can be a list, [one entry per configuration](#multiple-job-configurations-on-the-same-cluster) |
+| `extras` | global / per-cluster | Extras (`[project.optional-dependencies]`) that `uv sync` installs, on the cluster and in the job (e.g. `extras = ["hydra"]`) |
 
 Per-cluster values are set under `[tool.cluv.clusters.<name>]`.
 
@@ -64,6 +65,10 @@ When submitting to `narval`, the effective settings are:
 - `results_path`: `$SCRATCH/results/narval`
 
 When submitting to any other cluster, the global values apply.
+
+Unlike `env` and `sbatch_args`, a per-cluster `extras` list replaces the global one:
+`extras = []` installs no extras on that cluster. Clusters that share their filesystem, like `trillium` and `trillium-gpu`,
+also share the project's `.venv`: give them the same `extras`.
 
 ## Multiple job configurations on the same cluster
 

@@ -62,11 +62,9 @@ async def sync(
         clusters: List of SSH hostnames of the target clusters. If empty, will attempt to sync
             with all clusters in the config that we have an active SSH connection to.
         sync_datasets: Whether to pull/push datasets from/to `data_source` as part of the sync.
-        extras: Optional-dependency groups (extras) to install, passed as `--extra` to the
-            `uv sync` run on each cluster.
-        all_extras: Pass `--all-extras` to the `uv sync` run on each cluster.
-        no_extras: Extras to exclude, passed as `--no-extra` to the `uv sync` run on each cluster
-            (use with `all_extras`).
+        extras: Extras to install in addition to the `extras` of each cluster in the config.
+        all_extras: Install all the extras.
+        no_extras: Extras not to install, even if they are in the config or with `all_extras`.
         fetch_results: Whether to fetch results from each cluster as part of the sync.
 
     Returns:
@@ -262,8 +260,7 @@ async def sync_per_cluster_part(
     no_extras: list[str] | None = None,
 ) -> list[Path]:
     """Sync steps specific to one cluster: install uv, clone/update the project, `uv sync`
-    (with `extras` / `all_extras` / `no_extras` passed on as `--extra` / `--all-extras` /
-    `--no-extra`), create the results
+    (see `uv_sync_extras_args` for its extras), create the results
     dir and its `<project>/<results_symlink>` link, fetch back new results (unless
     `sync_results` is False), and push datasets to the cluster if needed.
 
@@ -314,9 +311,7 @@ async def sync_per_cluster_part(
         project_path,
         project_state,
         uv_cache_dir=cluster_config.env.get("UV_CACHE_DIR"),
-        extras=extras,
-        all_extras=all_extras,
-        no_extras=no_extras,
+        uv_sync_args=uv_sync_extras_args(cluster_config.extras, extras, all_extras, no_extras),
     )
     _save()
 
@@ -379,12 +374,10 @@ async def run_uv_sync(
     project_path: PurePosixPath,
     project_state: ProjectStateOnCluster,
     uv_cache_dir: str | None = None,
-    extras: list[str] | None = None,
-    all_extras: bool = False,
-    no_extras: list[str] | None = None,
+    uv_sync_args: list[str] | None = None,
 ):
     current_git_commit = subprocess.getoutput("git rev-parse HEAD").strip()
-    extras_flags = _uv_sync_extras_flags(extras, all_extras, no_extras)
+    extras_flags = "".join(f" {arg}" for arg in uv_sync_args or [])
 
     # `uv sync` is exact: it also *removes* extras that aren't requested. So a sync with different
     # extras than last time must run again even if the commit didn't change.
@@ -448,25 +441,32 @@ def _forget_uv_sync_of_clusters_sharing_a_filesystem_with(cluster: str) -> None:
 
 
 def uv_sync_extras_args(
-    extras: list[str] | None, all_extras: bool, no_extras: list[str] | None = None
+    config_extras: list[str],
+    extras: list[str] | None = None,
+    all_extras: bool = False,
+    no_extras: list[str] | None = None,
 ) -> list[str]:
-    """The `--extra`, `--all-extras` and `--no-extra` arguments of `uv sync`, which checks them."""
+    """The `--extra`, `--all-extras` and `--no-extra` arguments of `uv sync` on a cluster.
+
+    `config_extras` are the `extras` of the cluster in the config, which the flags of the command
+    line adjust: `extras` adds to them, `no_extras` removes from them, and `all_extras` installs
+    every extra but `no_extras`. The `--no-extra` arguments are always passed: `uv sync` then
+    checks their names.
+    """
+    no_extras = no_extras or []
     args = []
-    for extra in extras or []:
-        args += ["--extra", extra]
     if all_extras:
         args.append("--all-extras")
-    for extra in no_extras or []:
+    else:
+        to_install = []
+        for extra in [*config_extras, *(extras or [])]:
+            if extra not in to_install and extra not in no_extras:
+                to_install.append(extra)
+        for extra in to_install:
+            args += ["--extra", extra]
+    for extra in no_extras:
         args += ["--no-extra", extra]
     return args
-
-
-def _uv_sync_extras_flags(
-    extras: list[str] | None, all_extras: bool, no_extras: list[str] | None = None
-) -> str:
-    """The `uv_sync_extras_args` to append to the `uv sync` command (with a leading space), or an
-    empty string when there are none."""
-    return "".join(f" {arg}" for arg in uv_sync_extras_args(extras, all_extras, no_extras))
 
 
 async def install_uv(remote: Remote, project_state: ProjectStateOnCluster):

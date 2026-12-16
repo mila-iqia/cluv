@@ -322,7 +322,8 @@ def add_status_args(subparsers: Subparsers):
 
 
 def _add_extras_args(parser: argparse.ArgumentParser):
-    """The `--extra`, `--all-extras` and `--no-extra` flags, passed to `uv sync` on each cluster."""
+    """The `--extra`, `--all-extras` and `--no-extra` flags, which adjust the `extras` of the config
+    for one command (see `uv_sync_extras_args`)."""
     extras_group = parser.add_mutually_exclusive_group()
     extras_group.add_argument(
         "--extra",
@@ -330,13 +331,13 @@ def _add_extras_args(parser: argparse.ArgumentParser):
         action="append",
         default=None,
         metavar="<extra>",
-        help="Passed to `uv sync --extra` on each cluster.",
+        help="Also install this extra, in addition to the `extras` of the config.",
     )
     extras_group.add_argument(
         "--all-extras",
         dest="all_extras",
         action="store_true",
-        help="Passed to `uv sync --all-extras` on each cluster.",
+        help="Install all the extras.",
     )
     parser.add_argument(
         "--no-extra",
@@ -344,7 +345,7 @@ def _add_extras_args(parser: argparse.ArgumentParser):
         action="append",
         default=None,
         metavar="<extra>",
-        help="Passed to `uv sync --no-extra` on each cluster (to exclude an extra from --all-extras).",
+        help="Don't install this extra, even if it is in the `extras` of the config or with --all-extras.",
     )
 
 

@@ -205,11 +205,13 @@ cluv sync [clusters] [--sync-datasets | --no-sync-datasets] [--fetch-results | -
     Requires `data_source` to be set in the config. Enabled by default.
 
 `--extra <extra>`, `--all-extras`, `--no-extra <extra>`
-:   Passed as is to the `uv sync` run on each cluster. `--extra` can be repeated, and cannot be
-    combined with `--all-extras`. `--no-extra` excludes an extra, e.g. `--all-extras --no-extra sim`.
-    `uv sync` removes the extras that aren't requested, so changing these re-runs `uv sync` even on
-    an unchanged commit. Dependency groups need no flag: list them in `default-groups` under
-    `[tool.uv]` (e.g. `default-groups = ["embed"]`), and every `uv sync` installs them, in the jobs too.
+:   Adjust the [`extras`](guides/submit/config.md#config-fields-used-by-cluv-submit) of the config
+    for this sync only: `--extra` adds an extra and can be repeated, `--all-extras` installs them
+    all, and `--no-extra` removes one, e.g. `--all-extras --no-extra sim`. `--extra` and
+    `--all-extras` cannot be combined. `uv sync` removes the extras that aren't requested, so the
+    next sync without these flags runs `uv sync` again, even on an unchanged commit. Dependency
+    groups need no flag: list them in `default-groups` under `[tool.uv]`
+    (e.g. `default-groups = ["embed"]`), and every `uv sync` installs them, in the jobs too.
 
 `--fetch-results`, `--no-fetch-results`
 :   Fetch each cluster's results back to this machine. Enabled by default. Use
@@ -277,8 +279,9 @@ cluv submit <cluster> [<job.sh>] [options] [sbatch-args...] [-- program-args...]
     sooner when the results are large or slow to read, and fetch them later with `cluv sync`.
 
 `--extra <extra>`, `--all-extras`, `--no-extra <extra>`
-:   Passed to the `uv sync` run by the sync that precedes the submission, as in [`cluv sync`](#cluv-sync),
-    and to the `uv sync` that `scripts/run.sh` runs in the job. The job gets them in the
+:   Adjust the `extras` of the config for this submission, as in [`cluv sync`](#cluv-sync): in the
+    `uv sync` of the sync that precedes the submission, and in the `uv sync` that `scripts/run.sh`
+    runs in the job. The job gets the resulting extras, those of the config included, in the
     `CLUV_UV_SYNC_ARGS` environment variable, separated by commas (e.g. `--extra,embed`).
     `cluv submit` keeps `--extra` for itself: to use the `--extra` option of `sbatch`, write
     `#SBATCH --extra=...` in the job script, or `extra = "..."` in the

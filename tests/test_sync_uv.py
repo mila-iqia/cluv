@@ -46,3 +46,22 @@ async def test_run_uv_sync_skips_current_commit(monkeypatch: pytest.MonkeyPatch)
 
     run.assert_not_awaited()
     assert state.last_uv_sync_git_commit == "commit"
+
+
+@pytest.mark.parametrize(
+    ("config_extras", "flags", "uv_sync_args"),
+    [
+        ([], {}, []),
+        (["hydra"], {}, ["--extra", "hydra"]),
+        (["hydra"], {"extras": ["viz", "hydra"]}, ["--extra", "hydra", "--extra", "viz"]),
+        (["hydra", "viz"], {"no_extras": ["hydra"]}, ["--extra", "viz", "--no-extra", "hydra"]),
+        (
+            ["hydra"],
+            {"all_extras": True, "no_extras": ["sim"]},
+            ["--all-extras", "--no-extra", "sim"],
+        ),
+    ],
+    ids=["none", "config", "--extra adds", "--no-extra removes", "--all-extras"],
+)
+def test_uv_sync_extras_args(config_extras: list[str], flags: dict, uv_sync_args: list[str]):
+    assert sync_module.uv_sync_extras_args(config_extras, **flags) == uv_sync_args

@@ -56,6 +56,9 @@ class PartialClusterConfig:
     cluster_link: str | None = None
     """Link to the documentation of this cluster (how to get access, how to use it, ...)."""
 
+    extras: list[str] | None = None
+    """Extras that `uv sync` installs on this cluster, instead of the global `extras`."""
+
 
 PathType = TypeVar("PathType", Path, PurePosixPath, default=PurePosixPath)
 
@@ -97,6 +100,9 @@ class ClusterConfig(Generic[PathType]):
 
     cluster_link: str | None
     """Link to the documentation of this cluster (how to get access, how to use it, ...)."""
+
+    extras: list[str] = field(default_factory=list)
+    """Extras that `uv sync` installs on this cluster: its own `extras`, or else the global ones."""
 
 
 @dataclass(frozen=True)
@@ -161,6 +167,13 @@ class CluvConfig(BaseModel):
     project_dir: str | None = None
     """Default path where the project should be cloned on clusters."""
 
+    extras: list[str] = []
+    """Extras (`[project.optional-dependencies]`) that `uv sync` installs on every cluster.
+
+    The `extras` of a cluster in `clusters` replace this list on that cluster. The `--extra`,
+    `--all-extras` and `--no-extra` flags of `cluv sync` and `cluv submit` adjust it for one command.
+    """
+
     clusters: dict[str, PartialClusterConfig] = {}
     """Configuration options for each cluster.
 
@@ -201,6 +214,8 @@ class CluvConfig(BaseModel):
         datasets_path = cluster_config.datasets_path or self.datasets_path
         job_script_path = cluster_config.job_script_path or self.job_script_path
         project_dir = cluster_config.project_dir or self.project_dir
+        # `is None`, not `or`: `extras = []` on a cluster installs no extras there.
+        extras = self.extras if cluster_config.extras is None else cluster_config.extras
         # One set of sbatch args per allocation on this cluster (a single one in most cases).
         sbatch_args_list = cluster_config.sbatch_args
         if isinstance(sbatch_args_list, dict):
@@ -215,6 +230,7 @@ class CluvConfig(BaseModel):
             job_script_path=PurePosixPath(job_script_path) if job_script_path else None,
             project_dir=PurePosixPath(project_dir) if project_dir else None,
             cluster_link=cluster_config.cluster_link,
+            extras=list(extras),
         )
 
 

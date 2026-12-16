@@ -73,32 +73,77 @@ async def test_save_does_not_clobber_a_concurrently_written_cluster(
     )
 
 
+@pytest.mark.parametrize(
+    ("flags", "uv_sync_args"),
+    [
+        ({}, ["--extra", "hydra"]),
+        ({"extras": ["viz"], "no_extras": ["hydra"]}, ["--extra", "viz", "--no-extra", "hydra"]),
+    ],
+)
+async def test_sync_installs_the_extras_of_the_config(
+    tmp_path,
+    fake_cache_dir,
+    monkeypatch: pytest.MonkeyPatch,
+    flags: dict,
+    uv_sync_args: list[str],
+):
+    """Without flags, as in `cluv run` and the Hydra launcher, `uv sync` installs the `extras` of
+    the config. The flags adjust them."""
+    config = CluvConfig(
+        results_path=str(tmp_path / "results"),
+        extras=["hydra"],
+        clusters={"foo": PartialClusterConfig(project_dir="/home/user/proj")},
+    )
+    monkeypatch.setattr(sync_module, sync_module.get_cluv_config.__name__, lambda: config)
+    monkeypatch.setattr(sync_module, sync_module.install_uv.__name__, mock.AsyncMock())
+    monkeypatch.setattr(sync_module, sync_module.clone_project.__name__, mock.AsyncMock())
+    run_uv_sync = mock.AsyncMock()
+    monkeypatch.setattr(sync_module, sync_module.run_uv_sync.__name__, run_uv_sync)
+    monkeypatch.setattr(
+        sync_module,
+        sync_module.create_results_dir_with_symlink_to_scratch.__name__,
+        mock.AsyncMock(),
+    )
+
+    await sync_module.sync_per_cluster_part(Remote(hostname="foo"), sync_results=False, **flags)
+
+    assert run_uv_sync.await_args.kwargs["uv_sync_args"] == uv_sync_args
+
+
 async def test_uv_sync_extras_flags_and_rerun_when_they_change(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(sync_module.subprocess, "getoutput", lambda cmd: "abc123")
     remote = mock.Mock(hostname="foo", run=mock.AsyncMock())
     state = ProjectStateOnCluster()
     path = PurePosixPath("/home/me/proj")
 
-    await sync_module.run_uv_sync(remote, path, state, extras=["a"], no_extras=["sim"])
+    await sync_module.run_uv_sync(
+        remote, path, state, uv_sync_args=["--extra", "a", "--no-extra", "sim"]
+    )
     assert remote.run.await_count == 1
     assert remote.run.await_args.args[0].endswith("sync --quiet --extra a --no-extra sim'")
 
     # Same commit, same flags: skipped. Different flags: runs again.
-    await sync_module.run_uv_sync(remote, path, state, extras=["a"], no_extras=["sim"])
+    await sync_module.run_uv_sync(
+        remote, path, state, uv_sync_args=["--extra", "a", "--no-extra", "sim"]
+    )
     assert remote.run.await_count == 1
-    await sync_module.run_uv_sync(remote, path, state, all_extras=True, no_extras=["sim"])
+    await sync_module.run_uv_sync(
+        remote, path, state, uv_sync_args=["--all-extras", "--no-extra", "sim"]
+    )
     assert remote.run.await_count == 2
     assert remote.run.await_args.args[0].endswith("sync --quiet --all-extras --no-extra sim'")
 
 
-async def _run_uv_sync_and_save(cluster: str, extras: list[str] | None) -> bool:
+async def _run_uv_sync_and_save(cluster: str, uv_sync_args: list[str]) -> bool:
     """Run `run_uv_sync` for `cluster` and save its state, as `sync_per_cluster_part` does.
 
     Returns whether `uv sync` ran.
     """
     remote = mock.Mock(hostname=cluster, run=mock.AsyncMock())
     state = read_cache().project_states.get(cluster) or ProjectStateOnCluster()
-    await sync_module.run_uv_sync(remote, PurePosixPath("/home/me/proj"), state, extras=extras)
+    await sync_module.run_uv_sync(
+        remote, PurePosixPath("/home/me/proj"), state, uv_sync_args=uv_sync_args
+    )
     cache = read_cache()
     cache.project_states[cluster] = state
     write_cache(cache)
@@ -112,9 +157,9 @@ async def test_uv_sync_reruns_after_a_uv_sync_through_a_cluster_sharing_the_file
     the other, whose next sync must run `uv sync` again, even with the same commit and extras."""
     monkeypatch.setattr(sync_module.subprocess, "getoutput", lambda cmd: "abc123")
 
-    assert await _run_uv_sync_and_save("trillium", extras=["embed"])
+    assert await _run_uv_sync_and_save("trillium", ["--extra", "embed"])
     # Nothing stored for trillium-gpu yet: `uv sync` runs, and removes `embed` from the `.venv`.
-    assert await _run_uv_sync_and_save("trillium-gpu", extras=None)
+    assert await _run_uv_sync_and_save("trillium-gpu", [])
     # Same commit and extras as the last `uv sync` of trillium, but `embed` is gone: runs again.
-    assert await _run_uv_sync_and_save("trillium", extras=["embed"])
-    assert not await _run_uv_sync_and_save("trillium", extras=["embed"])
+    assert await _run_uv_sync_and_save("trillium", ["--extra", "embed"])
+    assert not await _run_uv_sync_and_save("trillium", ["--extra", "embed"])

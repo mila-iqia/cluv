@@ -187,8 +187,9 @@ async def submit(
     is 'first') to stdout, for programmatic use, instead of the usual human-readable summary.
     Everything else (logs, the live jobs table, command outputs) is silenced, as with `--quiet`.
 
-    `extras`, `all_extras` and `no_extras` are passed to the `uv sync` of the sync that precedes the
-    submission, as in `cluv sync`, and to the job's own `uv sync`, in `scripts/run.sh`.
+    `extras`, `all_extras` and `no_extras` adjust the `extras` of the config for this submission (see
+    `uv_sync_extras_args`): in the `uv sync` of the sync that precedes it, as in `cluv sync`, and in
+    the job's own `uv sync`, in `scripts/run.sh`.
 
     Returns None if the submission failed.
     """
@@ -219,7 +220,9 @@ async def submit(
                 chunking=chunking,
                 vram=vram,
                 git_commit=git_commit,
-                uv_sync_args=uv_sync_extras_args(extras, all_extras, no_extras),
+                extras=extras,
+                all_extras=all_extras,
+                no_extras=no_extras,
             )
             for cluster_name, remote in cluster_to_remote.items()
         }
@@ -488,7 +491,9 @@ async def get_submissions(
     chunking: int | None,
     git_commit: str,
     vram: str | None = None,
-    uv_sync_args: list[str] | None = None,
+    extras: list[str] | None = None,
+    all_extras: bool = False,
+    no_extras: list[str] | None = None,
 ) -> list[Submission]:
     """Expand the possible job configurations for a cluster. Returns a list of `Submission` objects.
 
@@ -508,7 +513,7 @@ async def get_submissions(
         cluster=cluster,
         git_commit=git_commit,
         cluster_config=cluster_config,
-        uv_sync_args=uv_sync_args,
+        uv_sync_args=uv_sync_extras_args(cluster_config.extras, extras, all_extras, no_extras),
     )
 
     # Get local job script

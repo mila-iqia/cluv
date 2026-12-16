@@ -59,7 +59,7 @@ if [ -n "${GIT_COMMIT:-}" ]; then
         fi
         cd "$PROJECT_IN_REPO"
         start=$SECONDS
-        # The extras given to `cluv submit` (`--extra` and the like), separated by commas.
+        # The extras of the config and of `cluv submit` (`--extra` and the like), separated by commas.
         IFS=, read -ra uv_sync_args <<< "${CLUV_UV_SYNC_ARGS:-}"
         UV_LINK_MODE=copy uv sync --locked "${uv_sync_args[@]}"
         echo "$(hostname): virtual environment ready in $((SECONDS - start))s"'

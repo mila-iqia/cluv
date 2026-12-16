@@ -26,7 +26,8 @@ srun --ntasks-per-node=1 --ntasks=$SLURM_JOB_NUM_NODES bash -e <<END
     git checkout --detach $GIT_COMMIT
     # Copy the virtualenv (seems necessary for some clusters in offline mode).
     cp -r $project_root/.venv $SLURM_TMPDIR/$project_name/.venv
-    uv sync
+    # The extras of the config, which cluv submit exports in CLUV_UV_SYNC_ARGS, separated by commas.
+    uv sync ${CLUV_UV_SYNC_ARGS//,/ }
 
     # Copy any existing results from $SCRATCH to the project root.
     mkdir -p $project_root_in_tmpdir/$results_path

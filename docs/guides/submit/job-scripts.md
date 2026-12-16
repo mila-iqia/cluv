@@ -80,6 +80,11 @@ there with `uv sync`, and runs your command from there. The job always runs the 
 commit it was submitted with. Without `$GIT_COMMIT` (a job submitted with `sbatch` directly), it
 runs from the project folder and prints a warning.
 
+This `uv sync` installs the extras that `cluv submit` exports in `$CLUV_UV_SYNC_ARGS`, separated by
+commas: the [`extras`](config.md#config-fields-used-by-cluv-submit) of the config, adjusted by its
+`--extra` flags and the like. A job script that runs its own `uv sync` can pass them the same way:
+`uv sync ${CLUV_UV_SYNC_ARGS//,/ }`.
+
 !!! warning "Don't modify `run.sh`"
     Slurm keeps a copy of the job script from the submission, but `run.sh` is read from the project
     folder when the job starts. A change to `run.sh` synced while jobs are queued would apply to

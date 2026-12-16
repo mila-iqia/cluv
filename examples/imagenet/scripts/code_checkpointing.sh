@@ -53,11 +53,13 @@ if [[ -n "$GIT_COMMIT" ]]; then
     #   srun: warning: can't honor --ntasks-per-node set to 1 which doesn't match the requested
     #   tasks 4 with the maximum number of requested nodes 1. Ignoring --ntasks-per-node.
     # The clone would then run once per GPU, concurrently, into the same directory.
+    # `cluv submit` exports the extras of the config (`--extra` and the like) in
+    # $CLUV_UV_SYNC_ARGS, separated by commas: `uv sync` gets them as separate arguments.
     srun --ntasks-per-node=1 --ntasks=${SLURM_JOB_NUM_NODES:-1} bash -c "\
         git clone --quiet $project_root \$SLURM_TMPDIR/$project_dirname && \
         cd \$SLURM_TMPDIR/$project_dirname && \
         git checkout --quiet --detach $GIT_COMMIT && \
-        uv sync --directory=$UV_DIR"
+        uv sync --directory=$UV_DIR ${CLUV_UV_SYNC_ARGS//,/ }"
 elif [[ -n "$(git -C "$project_root" status --porcelain)" ]]; then
     echo "Warning: GIT_COMMIT is not set and the repo at $project_root has uncommitted changes." >&2
     echo "This may cause future jobs to fail or produce inconsistent results!" >&2

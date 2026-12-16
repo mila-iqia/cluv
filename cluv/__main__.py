@@ -491,6 +491,29 @@ def add_run_args(subparsers: Subparsers):
         help="The command to run",
         nargs=argparse.REMAINDER,
     )
+    # Before `<cluster>` on the command line: everything after it is the command.
+    run_parser.add_argument(
+        "--sync-datasets",
+        dest="sync_datasets",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Push datasets from data_source to the cluster during the sync that precedes the "
+            "command. Use --no-sync-datasets when the data is already there."
+        ),
+    )
+    run_parser.add_argument(
+        "--fetch-results",
+        dest="fetch_results",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Fetch the cluster's results back to this machine during the sync that precedes the "
+            "command. Use --no-fetch-results to run the command sooner when the results are "
+            "large or slow to read."
+        ),
+    )
+    _add_extras_args(run_parser)
     run_parser.set_defaults(func=run)
     return run_parser
 

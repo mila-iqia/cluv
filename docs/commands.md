@@ -434,7 +434,7 @@ Similar in spirit to `uv run`, but syncs the project to the target cluster first
 
 **Usage**
 ```console
-cluv run <cluster> <command>
+cluv run [--sync-datasets | --no-sync-datasets] [--fetch-results | --no-fetch-results] [--extra <extra>... | --all-extras] [--no-extra <extra>...] <cluster> <command>
 ```
 
 **Arguments**
@@ -444,6 +444,12 @@ cluv run <cluster> <command>
 
 `command`
 :   The command to run, along with any of its arguments.
+
+**Options**
+
+`--sync-datasets`, `--no-sync-datasets`, `--fetch-results`, `--no-fetch-results`, `--extra <extra>`, `--all-extras`, `--no-extra <extra>`
+:   Same as in [`cluv sync`](#cluv-sync), for the sync that precedes the command. They go before
+    `<cluster>`: everything after it is the command.
 
 ---
 

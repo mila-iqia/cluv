@@ -359,23 +359,25 @@ def _gpu_bar(idle: int, total: int, width: int = 10) -> Text:
     return Text(f"{bar_str} {idle:>4}/{total}", style=colour)
 
 
-def _gpu_bars(gpu_stats: dict[str, tuple[int, int]]) -> Text:
+# Width of the GPU names, the same on every cluster: the bars of all clusters line up and don't
+# move when a cluster answers later. A longer name continues on the next line; 22 makes a name
+# like `nvidia_h100_80gb_hbm3_1g.10gb` break right before its MIG profile.
+GPU_NAME_WIDTH = 22
+
+
+def _gpu_bars(gpu_stats: dict[str, tuple[int, int]]) -> Table | Text:
     """Return one free-GPU bar per model, stacked vertically and labelled."""
     if not gpu_stats:
         return Text("N/A", style="dim")
 
-    # The names are padded to the longest name of this cluster only, so that the bars of a
-    # cluster don't move when a cluster with longer GPU names answers later.
-    name_width = max(len(model) for model in gpu_stats)
-
-    bars = Text()
-    for i, (model, (idle, total)) in enumerate(gpu_stats.items()):
-        if i:
-            bars += Text("\n")
+    bars = Table.grid(padding=(0, 1))
+    bars.add_column(width=GPU_NAME_WIDTH, overflow="fold")
+    bars.add_column()
+    for model, (idle, total) in gpu_stats.items():
         if total == 0:
-            bars += Text("N/A", style="dim")
+            bars.add_row(Text("N/A", style="dim"))
         else:
-            bars += Text(f"{model:<{name_width}} ", style="blue") + _gpu_bar(idle, total)
+            bars.add_row(Text(model, style="blue"), _gpu_bar(idle, total))
     return bars
 
 

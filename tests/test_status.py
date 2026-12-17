@@ -332,3 +332,30 @@ def test_rows_do_not_move_when_another_cluster_answers(monkeypatch: pytest.Monke
         return [line for line in cap.get().splitlines() if "mila" in line]
 
     assert mila_lines(narval_answered=False) == mila_lines(narval_answered=True)
+
+
+def test_gpu_bars_line_up_across_clusters(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The free-GPU bars of all clusters start at the same column, and a GPU name too long for
+    its column continues on the next line instead of being cut."""
+    monkeypatch.setattr(console, "width", 120)
+    mila = dataclasses.replace(
+        status_module.get_default_cluster_status("mila"), online=True, gpu_stats={"A100": (1, 8)}
+    )
+    rorqual = dataclasses.replace(
+        status_module.get_default_cluster_status("rorqual"),
+        online=True,
+        gpu_stats={"h100": (1, 8), "nvidia_h100_80gb_hbm3_1g.10gb": (1, 8)},
+    )
+    with console.capture() as cap:
+        console.print(status_module._build_cluster_table({"mila": mila, "rorqual": rorqual}, {}))
+    output = cap.get()
+
+    # The "Available GPUs" cell of each line of the table, between its 2nd and 3rd borders.
+    gpu_cells = [line.split("│")[2].strip() for line in output.splitlines() if "│" in line]
+    assert [cell for cell in gpu_cells if cell] == [
+        "Available GPUs (by type)",
+        "A100                   ▰▱▱▱▱▱▱▱▱▱    1/8",
+        "h100                   ▰▱▱▱▱▱▱▱▱▱    1/8",
+        "nvidia_h100_80gb_hbm3_ ▰▱▱▱▱▱▱▱▱▱    1/8",
+        "1g.10gb",
+    ]

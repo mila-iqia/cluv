@@ -12,6 +12,7 @@ from cluv.cli.login import get_remote_without_2fa_prompt
 from cluv.cli.sync import expandvars, fetch_results, sync
 from cluv.config import LocalConfig, get_cluv_config
 from cluv.job import get_datasets_path
+from cluv.remote import Remote
 from cluv.utils import current_cluster
 
 from .test_integration import IN_GITHUB_CLOUD_CI
@@ -29,6 +30,7 @@ pytestmark = [
 # submodule attribute with the `sync` function. Use `importlib.import_module` (same idiom as
 # `tests/test_init.py`) to get the actual module object for monkeypatching.
 sync_module = importlib.import_module("cluv.cli.sync")
+login_module = importlib.import_module("cluv.cli.login")
 
 
 @pytest.mark.slow
@@ -158,3 +160,64 @@ async def test_cluv_sync_with_only_the_data_source_cluster(
     await sync([source_cluster])
 
     assert not here_datasets_path.exists(), "The dataset was pulled to this machine."
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+@pytest.mark.xdist_group("mila")
+async def test_cluv_sync_with_a_connection_opened_during_sync(
+    monkeypatch: pytest.MonkeyPatch, fake_scratch: Path
+):
+    """`cluv sync mila tamia` logs in to mila, then pulls the data with that new connection.
+
+    The pull only looked at the connections that were open before the login, so the pull
+    raised "need a connection to the source cluster (mila)".
+
+    The connections to mila and tamia must already be open, so that cluv logs in without a 2FA
+    prompt. The test hides them from cluv until cluv logs in.
+    """
+    assert not current_cluster(), "test needs to run locally for now."
+    clusters = ["mila", "tamia"]
+    for cluster in clusters:
+        assert await get_remote_without_2fa_prompt(cluster), (
+            f"No connection to {cluster} cluster, which is needed for this test."
+        )
+
+    hidden = set(clusters)  # The connections that cluv doesn't see yet.
+    real_control_socket_is_running = login_module.control_socket_is_running
+    real_connect = Remote.connect
+
+    async def control_socket_is_running(hostname: str) -> bool:
+        return hostname not in hidden and await real_control_socket_is_running(hostname)
+
+    async def connect(hostname: str) -> Remote:
+        # The connection is open, so the real login returns at once, without a 2FA prompt.
+        remote = await real_connect(hostname)
+        hidden.discard(hostname)
+        return remote
+
+    monkeypatch.setattr(
+        login_module, control_socket_is_running.__name__, control_socket_is_running
+    )
+    monkeypatch.setattr(Remote, Remote.connect.__name__, connect)
+
+    # The hydra example syncs CIFAR-10 from mila.
+    monkeypatch.chdir("examples/hydra_example")
+    config = get_cluv_config()
+    assert config.data_source_cluster == "mila"
+    monkeypatch.setattr(config, "local", LocalConfig(env={"SCRATCH": str(fake_scratch)}))
+    monkeypatch.setattr(sync_module, get_cluv_config.__name__, lambda: config)
+    # Avoid re-fetching results to this fake_scratch directory.
+    monkeypatch.setattr(
+        sync_module, fetch_results.__name__, unittest.mock.AsyncMock(return_value=[])
+    )
+
+    here_datasets_path = get_datasets_path()
+    assert here_datasets_path and here_datasets_path.is_relative_to(fake_scratch)
+    assert not here_datasets_path.exists(), "Datasets path should not exist before sync."
+
+    # tamia needs a copy of the data, so the data is pulled from mila.
+    await sync(clusters)
+
+    assert not hidden, "cluv didn't log in to every cluster during the command."
+    assert here_datasets_path.exists(), "The dataset wasn't pulled to this machine."

@@ -30,6 +30,18 @@ async def login(
     disabled = disabled or get_disabled_clusters()
     print_disabled_clusters(disabled)
 
+    config = get_cluv_config()
+    # Check if specified clusters are in the config. If not, print a warning and skip them.
+    invalid_clusters = [c for c in clusters if c not in config.clusters_names]
+    if invalid_clusters:
+        available = ", ".join(f"[bold]{c}[/bold]" for c in config.clusters_names)
+        console.print(
+            f"[red]Error: cluster(s) {', '.join(f'[bold]{c}[/bold]' for c in invalid_clusters)} "
+            "are not defined in the config.[/red] "
+            f"Available clusters: {available}."
+        )
+        clusters = [c for c in clusters if c not in invalid_clusters]
+
     clusters = list(clusters) if clusters else list(get_cluv_config().clusters_names)
     if (this_cluster := current_cluster()) and this_cluster in clusters:
         # don't try to connect to the cluster we're already on.

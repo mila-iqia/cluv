@@ -63,13 +63,13 @@ TEMPLATE_CONFIG = parse_config(TEMPLATE)
 def fake_ssh_config(
     monkeypatch: pytest.MonkeyPatch,
     entries: list[str],
-    keep_alive: tuple[str, ...] = (),
     without_multiplexing: tuple[str, ...] = (),
+    without_keep_alive: tuple[str, ...] = (),
 ) -> None:
     """Makes `ssh -G <host>` give the options of an SSH config with an entry for each host of
-    `entries`, and `ServerAliveInterval` for the hosts of `keep_alive`. The entries have
-    `ControlMaster`, `ControlPath` and `ControlPersist`, except the entries of the hosts of
-    `without_multiplexing`.
+    `entries`. The entries have `ControlMaster`, `ControlPath` and `ControlPersist`, except the
+    entries of the hosts of `without_multiplexing`, and `ServerAliveInterval` and
+    `ServerAliveCountMax`, except the entries of the hosts of `without_keep_alive`.
 
     Without an entry for a host, the host name that `ssh -G` gives is the name of the host.
     """
@@ -77,15 +77,18 @@ def fake_ssh_config(
     def get_ssh_options_for_host(host: str) -> dict[str, str]:
         options = {
             "hostname": f"{host}.example.com" if host in entries else host,
-            "serveraliveinterval": "120" if host in keep_alive else "0",
-            # What `ssh -G` gives when `ControlMaster` and `ControlPersist` aren't set.
+            # What `ssh -G` gives when these options aren't set.
             "controlmaster": "false",
             "controlpersist": "no",
+            "serveraliveinterval": "0",
+            "serveralivecountmax": "3",
         }
         if host in entries and host not in without_multiplexing:
             options.update(
                 controlmaster="auto", controlpath="~/.ssh/cm-%r@%h:%p", controlpersist="yes"
             )
+        if host in entries and host not in without_keep_alive:
+            options.update(serveraliveinterval="120", serveralivecountmax="5")
         return options
 
     monkeypatch.setattr(cluster_checks, "get_ssh_options_for_host", get_ssh_options_for_host)
@@ -275,7 +278,7 @@ class TestMakeCluvConfig:
         ]
         assert config.clusters["narval"].sbatch_args == {}
         assert config.clusters["tamia"].sbatch_args == {"account": "aip-yourpi"}
-        # The comment on the account of Narval goes away with that account.
+        assert "def-bengioy" not in text
         assert "allocation on Narval" not in text
 
     def test_no_accounts(self) -> None:
@@ -513,11 +516,11 @@ class TestAskQuestions:
     )
 
     @pytest.mark.parametrize("mila_access", [True, False])
-    def test_mila_cluster_is_selected_by_default_with_access_to_it(
+    def test_mila_clusters_are_selected_by_default_with_access_to_mila(
         self, mila_access: bool, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The answer to the Mila question, not its default answer, decides whether the Mila
-        cluster is selected by default."""
+        clusters (Mila and Lynx) are selected by default, with or without an SSH entry."""
         defaults = dataclasses.replace(
             self.defaults, clusters=["rorqual"], mila_access=not mila_access
         )
@@ -528,8 +531,27 @@ class TestAskQuestions:
         ask_questions(TEMPLATE, defaults, HOME_PROJECT_DIR, SCRATCH_PROJECT_DIR)
 
         assert asked["Do you have access to the Mila cluster?"] == (not mila_access)
-        expected_selection = ["mila", "rorqual"] if mila_access else ["rorqual"]
+        expected_selection = ["mila", "lynx", "rorqual"] if mila_access else ["rorqual"]
         assert asked["Which clusters do you want to use?"] == expected_selection
+
+    @pytest.mark.parametrize("mila_access", [True, False])
+    def test_no_account_for_lynx(self, mila_access: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Lynx is a Mila cluster: no question asks for an account there, and the config has no
+        account on Lynx, selected or not."""
+        asked = answer_questions(
+            monkeypatch, mila_access=mila_access, clusters=["lynx", "rorqual"], texts={}
+        )
+
+        answers = ask_questions(TEMPLATE, self.defaults, HOME_PROJECT_DIR, SCRATCH_PROJECT_DIR)
+
+        assert list(account_questions(asked)) == ["DRAC cluster rorqual?"]
+        config = parse_config(make_cluv_config(TEMPLATE, answers, SCRATCH_PROJECT_DIR))
+        assert config.clusters["lynx"].sbatch_args == {}
+        # Commented out when not selected, still without an (example) account.
+        answers.clusters = ["rorqual"]
+        text = make_cluv_config(TEMPLATE, answers, SCRATCH_PROJECT_DIR)
+        lynx_section = text.split("# [tool.cluv.clusters.lynx]\n")[1].split("\n\n")[0]
+        assert "account" not in lynx_section
 
     def test_no_account_question_for_the_mila_cluster(
         self, monkeypatch: pytest.MonkeyPatch
@@ -699,7 +721,7 @@ class TestAskQuestions:
         ask_questions(TEMPLATE, self.defaults, HOME_PROJECT_DIR, SCRATCH_PROJECT_DIR)
 
         placeholder = placeholders["Where should the project go on the clusters?"]
-        assert [part for _style, part in placeholder] == [HOME_PROJECT_DIR]
+        assert [part for _, part in placeholder] == [HOME_PROJECT_DIR]
 
     @pytest.mark.parametrize(
         ("clusters", "expected_note"),
@@ -827,75 +849,36 @@ class TestJobScriptCheck:
         job_script_path.parent.mkdir(exist_ok=True)
         job_script_path.write_text("#!/bin/bash\necho 'Hello world!'")
 
-        check_job_script(tmp_path, DEFAULT_RESULTS_PATH)
+        check_job_script(tmp_path)
 
         assert job_script_path.exists()
         assert job_script_path.read_text() == "#!/bin/bash\necho 'Hello world!'"
 
-    def test_create_missing_job_scripts_from_templates(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        fake_home = tmp_path / "home"
-        project_root = fake_home / "my_project"
-        project_root.mkdir(parents=True)
-        monkeypatch.setattr(Path, "home", lambda: fake_home)
+    def test_create_missing_job_scripts_from_templates(self, tmp_path: Path) -> None:
+        check_job_script(tmp_path)
 
-        check_job_script(project_root, "outputs")
+        templates = sorted((REPO_ROOT / "scripts").glob("*.sh"))
+        assert [path.name for path in templates] == [
+            path.name for path in sorted((tmp_path / "scripts").glob("*.sh"))
+        ]
+        for template in templates:
+            assert (tmp_path / "scripts" / template.name).read_text() == template.read_text()
 
-        job_script = project_root / "scripts" / "job.sh"
-        safe_job_script = project_root / "scripts" / "safe_job.sh"
+    def test_template_job_scripts_exist(self) -> None:
+        """Every `job_script_path` of the template config points to a script that cluv init adds."""
+        config = TEMPLATE_CONFIG
+        job_script_paths = {config.job_script_path} | {
+            cluster.job_script_path
+            for cluster in config.clusters.values()
+            if cluster.job_script_path
+        }
+        for job_script_path in job_script_paths:
+            assert (REPO_ROOT / job_script_path).is_file(), job_script_path
 
-        assert job_script.exists()
-        assert safe_job_script.exists()
-        # assert "#SBATCH --output=outputs/%j/slurm-%j.out" in job_script.read_text()
-
-        safe_job_script_content = safe_job_script.read_text()
-        assert 'project_name="my_project"' in safe_job_script_content
-        assert 'project_root="$HOME/my_project"' in safe_job_script_content
-        assert 'results_path="outputs"' in safe_job_script_content
-        assert "results_dir" not in safe_job_script_content
-        assert "mkdir -p $project_root_in_tmpdir/$results_path" in safe_job_script_content
-        assert (
-            "rsync --update --recursive $project_root/$results_path/$SLURM_JOB_ID "
-            "$project_root_in_tmpdir/$results_path/"
-        ) in safe_job_script_content
-        assert (
-            "rsync --update --recursive $project_root_in_tmpdir/$results_path/$SLURM_JOB_ID "
-            "$project_root/$results_path/"
-        ) in safe_job_script_content
-
-    def test_replace_results_dir_from_legacy_template(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        fake_home = tmp_path / "home"
-        project_root = fake_home / "my_project"
-        project_root.mkdir(parents=True)
-        monkeypatch.setattr(Path, "home", lambda: fake_home)
-
-        templates_dir = tmp_path / "templates"
-        templates_dir.mkdir()
-        legacy_script = templates_dir / "legacy_job.sh"
-        legacy_script.write_text(
-            textwrap.dedent(
-                """\
-                #!/bin/bash
-                #SBATCH --output=logs/%j/slurm-%j.out
-                results_dir="logs"
-                echo "Using $results_dir"
-                """
-            )
-        )
-        monkeypatch.setattr(CLUV_INIT_MODULE, "_get_script_templates_path", lambda: templates_dir)
-
-        check_job_script(project_root, "outputs")
-
-        generated_legacy_script = project_root / "scripts" / "legacy_job.sh"
-        assert generated_legacy_script.exists()
-        generated_legacy_script_content = generated_legacy_script.read_text()
-        assert "#SBATCH --output=outputs/%j/slurm-%j.out" in generated_legacy_script_content
-        assert 'results_path="outputs"' in generated_legacy_script_content
-        assert "Using $results_path" in generated_legacy_script_content
-        assert "results_dir" not in generated_legacy_script_content
+    def test_job_scripts_run_the_shared_body(self) -> None:
+        """The `job*.sh` scripts only hold the resources of their clusters, then run `run.sh`."""
+        for job_script in (REPO_ROOT / "scripts").glob("job*.sh"):
+            assert 'exec bash scripts/run.sh "$@"' in job_script.read_text(), job_script.name
 
 
 def make_cluv_config_with_clusters(**clusters: dict[str, str]) -> CluvConfig:

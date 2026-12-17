@@ -31,8 +31,7 @@ from cluv.cli.sync import (
 from cluv.config import ClusterConfig, find_pyproject, get_cluv_config
 from cluv.remote import Remote, command_log_files, run
 from cluv.sbatch_args import SbatchArgs, sbatch_args_from_list, sbatch_args_to_list
-from cluv.slurm import FAILED_JOB_STATES, TERMINAL_JOB_STATES, get_job_states_with_sacct
-from cluv.utils import console, gather_dict, group_by_cluster, set_context
+from cluv.utils import console, format_duration, gather_dict, set_context
 
 logger = logging.getLogger(__name__)
 
@@ -60,8 +59,8 @@ class SubmissionProgress(Generic[JobSubmission]):
     """Live, mutable tracking of one `Submission`'s progress into becoming a `Job`.
 
     Tracks a submission from before it's even synced (``state="SYNCING"``, no `job` yet),
-    through submission (``job`` known, state polled from `sacct`), to running and, possibly,
-    cancellation.
+    through the estimation of its start time with `sbatch --test-only`, to its submission
+    (``job`` known) if it is the one that would start the earliest.
 
     A single flat list of these -- covering every submission, on every cluster, for one
     `submit()` call -- is all a live display needs to render the whole picture, from a plain
@@ -74,6 +73,8 @@ class SubmissionProgress(Generic[JobSubmission]):
     log_path: Path
     """Where this submission's `sbatch` output will be written."""
     state: JobState = "SYNCING"
+    start_time: datetime.datetime | None = None
+    """When `sbatch --test-only` estimated this job would start, if it was asked."""
     error: ClusterSyncFailed | JobSubmissionFailed | None = None
 
     @property
@@ -90,9 +91,9 @@ def has_job(submission_progress: SubmissionProgress) -> typing.TypeGuard[Submiss
 
 
 def _state_style(state: JobState) -> str:
-    if state.startswith(("RUNNING", "COMPLETED", "CANCELLED", "SKIPPED")):
+    if state.startswith(("SUBMITTED", "SKIPPED")):
         return "green"
-    if state.startswith(("SYNCING", "SUBMITTING", "PENDING", "UNKNOWN")):
+    if state.startswith(("SYNCING", "TESTING", "TESTED", "SUBMITTING")):
         return "yellow"
     return "red"
 
@@ -121,21 +122,30 @@ def _command_and_log_cell(row: SubmissionProgress) -> rich.text.Text:
     return cell
 
 
+def format_start_time(start_time: datetime.datetime | None) -> str:
+    """Format an estimated start time in the local timezone, with how long until it."""
+    if start_time is None:
+        return "-"
+    until = start_time - datetime.datetime.now(datetime.UTC)
+    when = "now" if until < datetime.timedelta(minutes=1) else f"in {format_duration(until)}"
+    return f"{start_time.astimezone():%Y-%m-%d %H:%M}\n({when})"
+
+
 def render_job_table(
-    cluster_to_job_submissions: dict[str, list[SubmissionProgress]], *, cancelling: bool = False
+    cluster_to_job_submissions: dict[str, list[SubmissionProgress]],
 ) -> rich.table.Table:
     """Render the current state of every submission as a single table.
 
     A plain `rich.Live` for now; the natural place to plug in a registry that fuses several
     concurrent `submit`/`submit_first` calls' rows into one shared live region later on.
     """
-    title = "Waiting for jobs to cancel..." if cancelling else "Submitting jobs..."
     table = rich.table.Table(
         "Cluster",
         "Job ID",
         "Status",
+        "Estimated start",
         "Command",
-        title=title,
+        title="Submitting jobs...",
         box=rich.box.ROUNDED,
         show_lines=True,
         header_style="bold white on #1a1a2e",
@@ -149,6 +159,7 @@ def render_job_table(
                 job_row.cluster,
                 str(job_row.job_id) if job_row.job_id is not None else "-",
                 rich.text.Text(job_row.state, style=_state_style(job_row.state)),
+                format_start_time(job_row.start_time),
                 _command_and_log_cell(job_row),
             )
     return table
@@ -235,55 +246,23 @@ async def submit(
         with logging_commands_to(all_log_paths):
             await sync_common_part(cluster_to_remote, sync_datasets=sync_datasets)
 
-    found_running_job = asyncio.Event()
-
-    cancelling = False
-
     def _render() -> rich.table.Table:
-        return render_job_table(cluster_to_job_submissions, cancelling=cancelling)
+        return render_job_table(cluster_to_job_submissions)
 
-    try:
-        with Live(get_renderable=_render, console=console, refresh_per_second=1) as live:
-            winning_job = await wait_for_first_running_job(
-                cluster_to_job_submissions,
-                cluster_to_remote=cluster_to_remote,
-                found_running_job=found_running_job,
-                _skip_sync=_skip_sync,
-                sync_datasets=sync_datasets,
-                fetch_results=fetch_results,
-            )
-            if winning_job is None:
-                console.log("All job submissions have failed! Exiting.")
-                return None
-
-            for cluster_jobs in cluster_to_job_submissions.values():
-                for job in cluster_jobs:
-                    if job is not winning_job and not has_job(job) and job.state == "SYNCING":
-                        job.state = "SKIPPED"
-
-            cancelling = True
-
-            jobs_to_cancel = [
-                job_submission
-                for cluster_jobs in cluster_to_job_submissions.values()
-                for job_submission in cluster_jobs
-                if job_submission is not winning_job and has_job(job_submission)
-            ]
-            if jobs_to_cancel:
-                console.log("Jobs to cancel:")
-                for job in jobs_to_cancel:
-                    console.log(f"  {job.job_id} on {job.cluster}")
-            await wait_for_jobs_to_cancel(jobs_to_cancel, cluster_to_remote)
-            live.refresh()
-    except (KeyboardInterrupt, asyncio.CancelledError):
-        # The user stopped `cluv submit` while jobs were still in flight -- cancel everything.
-        console.log("Interrupted by user. Cancelling all submitted jobs...")
-        all_jobs = list(itertools.chain.from_iterable(cluster_to_job_submissions.values()))
-        await run_scancel(all_jobs)
-        raise
+    with Live(get_renderable=_render, console=console, refresh_per_second=1) as live:
+        winning_job = await submit_earliest_starting_job(
+            cluster_to_job_submissions,
+            cluster_to_remote=cluster_to_remote,
+            _skip_sync=_skip_sync,
+            sync_datasets=sync_datasets,
+            fetch_results=fetch_results,
+        )
+        live.refresh()
+    if winning_job is None:
+        console.log("All job submissions have failed! Exiting.")
+        return None
 
     job = winning_job.job
-    assert job is not None
 
     if parsable:
         print(f"{job.cluster}:{job.job_id}" if cluster == "first" else job.job_id)
@@ -291,8 +270,7 @@ async def submit(
         console.print(
             f"Successfully submitted job {job.job_id} on cluster {job.cluster}.\n"
             f"Use `ssh {job.cluster} \"bash --login -c 'sacct -j {job.job_id}'\"` to view its"
-            f" status, and `cluv sync"
-            f" {job.cluster}` to fetch results once it is complete.",
+            f" status, and `cluv sync {job.cluster}` to fetch results once it is complete.",
             style="green",
         )
 
@@ -300,222 +278,82 @@ async def submit(
     return job
 
 
-async def wait_for_first_running_job(
+async def submit_earliest_starting_job(
     cluster_to_job_submissions: dict[str, list[SubmissionProgress[Submission]]],
     *,
     cluster_to_remote: dict[str, Remote | None],
-    found_running_job: asyncio.Event,
     _skip_sync: bool,
     sync_datasets: bool,
     fetch_results: bool,
-    initial_delay: int = 10,
-    max_wait_time_seconds: int = 60,
 ) -> SubmissionProgress[Job] | None:
-    """Poll `sacct` on each cluster until one submitted job starts running, or every submission has failed.
+    """Sync every cluster, ask `sbatch --test-only` when each submission would start, and submit
+    only the one that would start the earliest.
 
-    Mutates the job submissions in place with the latest known job id / state, so a live display
-    can render them at any point during this wait. Sets `found_running_job` the moment a job starts,
-    so that clusters which haven't submitted their own jobs yet can skip doing so.
+    The submitted job gets its estimate as its Slurm comment, even when it is the only submission.
+    Submissions whose start time couldn't be read from the `--test-only` output are only picked
+    if no other submission has an estimate.
 
-    Returns the submission for the job that started, or None if every submission ended up failing.
+    Returns the submission that was submitted, or None if it failed or every submission was
+    rejected.
     """
     # Need one remote for each cluster that has job submissions.
     assert set(cluster_to_remote.keys()) >= set(cluster_to_job_submissions.keys())
     all_submissions = list(itertools.chain.from_iterable(cluster_to_job_submissions.values()))
-
-    # Errors are reported (and stored on the submissions) by `sync_and_submit_jobs_to_cluster`.
-    sync_and_submit = asyncio.gather(
+    await asyncio.gather(
         *(
-            sync_and_submit_jobs_to_cluster(
+            sync_and_estimate_start_times(
                 cluster_name,
                 remote=cluster_to_remote[cluster_name],
                 job_submissions=cluster_job_submissions,
-                found_running_job=found_running_job,
                 _skip_sync=_skip_sync,
                 sync_datasets=sync_datasets,
                 fetch_results=fetch_results,
             )
             for cluster_name, cluster_job_submissions in cluster_to_job_submissions.items()
-        ),
-        return_exceptions=True,
-    )
-    delay = initial_delay
-    try:
-        while True:
-            # Read both before awaiting, so no job can get submitted in between.
-            submitted_everywhere = sync_and_submit.done()
-            queued_jobs = [s for s in all_submissions if has_job(s)]
-
-            await asyncio.gather(
-                *(
-                    update_job_states_with_sacct(cluster_to_remote[cluster], cluster_jobs)
-                    for cluster, cluster_jobs in group_by_cluster(queued_jobs).items()
-                )
-            )
-            logger.debug("Job states: %s", {(j.cluster, j.job_id): j.state for j in queued_jobs})
-
-            if started_jobs := (
-                [j for j in queued_jobs if j.state == "COMPLETED"]
-                or [j for j in queued_jobs if j.state == "RUNNING"]
-            ):
-                found_running_job.set()
-                logger.debug(f"Found {len(started_jobs)} running (or completed) jobs.")
-                return started_jobs[0]
-
-            if submitted_everywhere:
-                if all(j.state.startswith(tuple(FAILED_JOB_STATES)) for j in queued_jobs):
-                    console.print(
-                        f"Submitted {len(all_submissions)} jobs but none succeeded!", style="red"
-                    )
-                    return None
-                # Skip the wait if we'd only be waiting on one job to start.
-                pending_jobs = [j for j in queued_jobs if j.state == "PENDING"]
-                if len(pending_jobs) == 1:
-                    console.log("Only one job pending. Skipping wait for a running job.")
-                    return pending_jobs[0]
-
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, max_wait_time_seconds)
-    finally:
-        sync_and_submit.cancel()
-        # Retrieve the gather's `CancelledError`, otherwise asyncio complains that it was never
-        # retrieved when the future gets garbage-collected.
-        with contextlib.suppress(asyncio.CancelledError):
-            await sync_and_submit
-
-
-async def update_job_states_with_sacct(
-    remote: Remote | None, jobs: list[SubmissionProgress[Job]]
-) -> None:
-    job_states = await get_job_states_with_sacct(remote, [job.job.job_id for job in jobs])
-    for job, state in zip(jobs, job_states):
-        job.state = state.strip().split()[0]  # keep only the first word of the state?
-
-
-async def wait_for_jobs_to_cancel(
-    job_submissions: list[SubmissionProgress[Job]],
-    cluster_to_remote: dict[str, Remote | None],
-    max_wait_time_seconds: int = 60,
-    initial_delay: int = 1,
-    timeout_seconds: float = 300,
-) -> None:
-    """Cancel every (already-submitted) job in `rows`, and wait until they're all done.
-
-    Gives up after `timeout_seconds` (e.g. if `scancel` keeps failing on a cluster), warning
-    about the jobs that might still be alive instead of hanging forever.
-    """
-    cluster_to_job_submissions = group_by_cluster(job_submissions)
-
-    assert all(job.job_id is not None for job in job_submissions)
-    cluster_to_job_ids = {
-        cluster: [job.job_id for job in cluster_jobs if job.job_id is not None]
-        for cluster, cluster_jobs in cluster_to_job_submissions.items()
-    }
-    delay = initial_delay
-
-    def is_done(job: SubmissionProgress[Job]) -> bool:
-        return job.state.startswith(tuple(TERMINAL_JOB_STATES))
-
-    try:
-        async with asyncio.timeout(timeout_seconds):
-            while not all(is_done(job) for job in job_submissions):
-                # Only cancel the jobs that aren't done yet: `scancel` errors out on finished jobs.
-                await run_scancel([job for job in job_submissions if not is_done(job)])
-                job_states = await gather_dict(
-                    {
-                        cluster: get_job_states_with_sacct(
-                            cluster_to_remote[cluster], cluster_job_ids
-                        )
-                        for cluster, cluster_job_ids in cluster_to_job_ids.items()
-                    }
-                )
-                for cluster, cluster_jobs in cluster_to_job_submissions.items():
-                    for job, state in zip(cluster_jobs, job_states[cluster]):
-                        job.state = state.strip().split()[0]  # keep only the first word.
-
-                await asyncio.sleep(delay)
-                delay = min(delay * 2, max_wait_time_seconds)
-    except TimeoutError:
-        console.print(
-            f"Could not confirm that these jobs were cancelled after {timeout_seconds:g}s."
-            " Check on them and cancel them manually if needed:",
-            style="yellow",
         )
-        for job in job_submissions:
-            if not is_done(job):
-                console.print(
-                    f"  job {job.job_id} on {job.cluster} (last state: {job.state}): "
-                    f"ssh {job.cluster} \"bash --login -c 'scancel {job.job_id}'\"",
-                    style="yellow",
-                )
-        return
-    console.log(f"Cancelled {len(job_submissions)} job submission(s).")
-    for job_submission in job_submissions:
-        console.log(
-            f"Job {job_submission.job_id} on cluster {job_submission.cluster} that was in state: {job_submission.state}"
-        )
-
-
-async def run_scancel(jobs: list[SubmissionProgress]) -> None:
-    """Cancel the (already-submitted) jobs behind `rows`, grouped by remote."""
-    if not jobs:
-        return
-    by_remote: dict[Remote | None, list[SubmissionProgress]] = {}
-    for job in jobs:
-        if job.job_id is not None:
-            by_remote.setdefault(job.job.remote, []).append(job)
-
-    async def cancel(remote: Remote | None, cluster_rows: list[SubmissionProgress]) -> None:
-        job_ids = [job.job_id for job in cluster_rows if job.job_id is not None]
-        # Slurm is only on the PATH of a login shell on some clusters.
-        scancel_command = f"bash --login -c 'scancel {' '.join(map(str, job_ids))}'"
-        try:
-            if remote is not None:
-                await remote.get_output(scancel_command, hide=True)
-            else:
-                await run(tuple(shlex.split(scancel_command)), hide=True)
-        except Exception as err:
-            logger.warning(
-                f"Could not cancel job(s) {job_ids} on {cluster_rows[0].cluster}: {err}"
-            )
-
-    await asyncio.gather(
-        *(
-            cancel(remote, cluster_rows)
-            for remote, cluster_rows in by_remote.items()
-            if cluster_rows
-        ),
-        return_exceptions=True,  # so we don't stop all the cancels if one fails.
     )
 
+    # Keep only submissions that were accepted by Slurm
+    candidates = [row for row in all_submissions if row.error is None]
+    if not candidates:
+        return None
 
-async def sync_and_submit_jobs_to_cluster(
+    never = datetime.datetime.max.replace(tzinfo=datetime.UTC)
+    earliest = min(candidates, key=lambda row: row.start_time or never)
+    earliest.state = "SUBMITTING"
+
+    for row in candidates:
+        if row is not earliest:
+            row.state = "SKIPPED"
+
+    try:
+        earliest.job = await submit_job(
+            add_start_time_comment(earliest.job, earliest.start_time), earliest.log_path
+        )
+    except JobSubmissionFailed as err:
+        earliest.error = err
+        earliest.state = "FAILED"
+        console.log(err, style="red")
+        return None
+
+    earliest.state = "SUBMITTED"
+    assert has_job(earliest)
+    return earliest
+
+
+async def sync_and_estimate_start_times(
     cluster: str,
     remote: Remote | None,
     job_submissions: list[SubmissionProgress[Submission]],
-    found_running_job: asyncio.Event,
-    _skip_sync: bool = False,
-    sync_datasets: bool = True,
-    fetch_results: bool = True,
-) -> list[SubmissionProgress[Job]]:
-    """Sync then submit every submission for one cluster, in parallel.
+    *,
+    _skip_sync: bool,
+    sync_datasets: bool,
+    fetch_results: bool,
+) -> None:
+    """Sync one cluster, then estimate when each of its submissions would start.
 
-    NOTE: This modifies the job submissions in-place.
-
-    Returns the job submissions that were successfully submitted and now have a job id.
+    NOTE: This modifies the job submissions in-place: on failure, their `error` is set.
     """
-    if found_running_job.is_set():
-        # If a job has already started on another cluster, we don't need to submit more jobs.
-        # NOTE: (@lebrice) I'm not sure if this case can be encountered in practice, given my limited
-        # knowledge of how asyncio actually works.
-        console.log(
-            f"Skipping syncing with cluster {cluster} because a job "
-            f"has already started on another cluster."
-        )
-        for job_submission in job_submissions:
-            job_submission.state = "SKIPPED"
-        return []
-
     if not _skip_sync:
         try:
             with logging_commands_to(tuple(row.log_path for row in job_submissions)):
@@ -523,48 +361,116 @@ async def sync_and_submit_jobs_to_cluster(
                     remote, sync_datasets=sync_datasets, sync_results=fetch_results
                 )
         except Exception as exc:
-            console.log(f"Failed to sync with cluster {cluster}: {exc}")
+            # Every submission's log has the traceback: point to the first one.
+            console.log(
+                f"Failed to sync with cluster {cluster}: {exc} (see {job_submissions[0].log_path})"
+            )
             for job_submission in job_submissions:
-                # todo: Not sure if this is the right way to do this.
-                job_submission.error = ClusterSyncFailed().with_traceback(exc.__traceback__)
+                job_submission.error = ClusterSyncFailed(f"{exc} (see {job_submission.log_path})")
                 job_submission.state = "FAILED (unable to sync)"
-            raise ClusterSyncFailed() from exc
-
-    if found_running_job.is_set():
-        # If a job has already started on another cluster, we don't need to submit more jobs.
-        console.log(
-            f"Skipping submission of jobs to cluster {cluster} because a job "
-            f"has already started on another cluster."
-        )
-        for job_submission in job_submissions:
-            job_submission.state = "SKIPPED"
-        return []
+            return
 
     for job_submission in job_submissions:
-        job_submission.state = "SUBMITTING"
+        job_submission.state = "TESTING"
+    await asyncio.gather(*(estimate_start_time(row) for row in job_submissions))
 
-    results = await asyncio.gather(
-        *(submit_job(row.job, row.log_path) for row in job_submissions),
-        return_exceptions=True,
+
+async def estimate_start_time(row: SubmissionProgress[Submission]) -> None:
+    """Ask `sbatch --test-only` when `row`'s job would start, without queuing it.
+
+    Sets `row.start_time` (None if the output can't be parsed), or `row.error` if Slurm rejects
+    the job or the command can't be run (e.g. the cluster became unreachable). This is done
+    quietly: the full command and its output only go to `row.log_path`.
+    """
+    try:
+        result = await run_sbatch_command(
+            row.job, get_test_only_command(row.job.sbatch_command), warn=True, quiet=True
+        )
+    except Exception as exc:
+        with row.log_path.open("a") as f:
+            f.write(f"\n--- sbatch --test-only ---\n{traceback.format_exc()}")
+        row.error = JobSubmissionFailed(
+            f"Failed to run `sbatch --test-only` on cluster {row.cluster}: {exc} "
+            f"(see {row.log_path})"
+        )
+        row.state = "FAILED"
+        console.log(row.error, style="red")
+        return
+    with row.log_path.open("a") as f:
+        f.write(
+            f"\n--- sbatch --test-only ---\nreturncode: {result.returncode}\n"
+            f"{result.stdout}{result.stderr}"
+        )
+    if result.returncode != 0:
+        # Only show the actual error: it comes last, after any banner from an `sbatch` wrapper.
+        error_lines = (result.stderr or result.stdout).strip().splitlines() or ["(no output)"]
+        row.error = JobSubmissionFailed(
+            f"Slurm rejected the job on cluster {row.cluster}: {error_lines[-1]} "
+            f"(see {row.log_path})"
+        )
+        row.state = "REJECTED"
+        console.log(row.error, style="red")
+        return
+    row.start_time = parse_test_only_start_time(result.stderr + result.stdout)
+    row.state = "TESTED"
+
+
+def get_test_only_command(sbatch_command: str) -> str:
+    """Turn a command from `get_sbatch_command` into one that runs `sbatch --test-only`: Slurm
+    then validates the job and estimates when it would start, without queuing it.
+
+    `TZ=UTC` makes `sbatch` print that time in UTC, so that the estimates of clusters in different
+    timezones can be compared.
+
+    >>> print(get_test_only_command("bash --login -c 'cd $HOME/p && sbatch --parsable job.sh'"))
+    bash --login -c 'cd $HOME/p && TZ=UTC sbatch --test-only job.sh'
+    """
+    assert "sbatch --parsable " in sbatch_command, sbatch_command
+    return sbatch_command.replace("sbatch --parsable ", "TZ=UTC sbatch --test-only ", 1)
+
+
+def add_start_time_comment(
+    submission: Submission, start_time: datetime.datetime | None
+) -> Submission:
+    """Make the job's Slurm comment the start time that `sbatch --test-only` estimated, so it can
+    be read later with e.g. `squeue --format=%k` or `scontrol show job`.
+
+    The comment is ``cluv estimated start: <time>``, where ``<time>`` is in ISO 8601 format and in
+    UTC (the trailing ``Z``), e.g. ``cluv estimated start: 2026-09-16T12:10:41Z``: the same instant
+    whichever cluster (and timezone) the job ends up on.
+
+    When the user set their own comment, the estimate is appended to it, after a ``; ``.
+    """
+    cluv_comment = (
+        f"cluv estimated start: {start_time:%Y-%m-%dT%H:%M:%SZ}"
+        if start_time
+        else "cluv estimated start: unknown"
     )
 
-    assert len(results) == len(job_submissions)
-    successful_job_submissions: list[SubmissionProgress[Job]] = []
-    for job_submission, result in zip(job_submissions, results):
-        if isinstance(result, Job):
-            job_submission.job = result
-            job_submission.state = "PENDING"
-            assert has_job(job_submission)
-            successful_job_submissions.append(job_submission)
-        elif isinstance(result, JobSubmissionFailed):
-            job_submission.error = result
-            job_submission.state = "FAILED"
-            console.log(f"[red]{result}[/red]")
-        else:
-            assert isinstance(result, BaseException)
-            logger.error(f"Unexpected exception: {result}")
-            raise result
-    return successful_job_submissions
+    def in_command(flag: str) -> str:
+        # How `get_sbatch_command` writes a flag: double-quoted, inside a `shlex.quote`d command.
+        return double_quote(flag).replace("'", "'\"'\"'")
+
+    # If a comment is already set, append the cluv comment to it in the command, else add one.
+    if user_comment := submission.sbatch_args.get("comment"):
+        user_flag = in_command(f"--comment={user_comment}")
+        assert user_flag in submission.sbatch_command, (user_flag, submission.sbatch_command)
+        sbatch_command = submission.sbatch_command.replace(
+            user_flag, in_command(f"--comment={user_comment}; {cluv_comment}"), 1
+        )
+    else:
+        comment = in_command(f"--comment={cluv_comment}")
+        sbatch_command = submission.sbatch_command.replace(
+            "sbatch --parsable ", f"sbatch --parsable {comment} ", 1
+        )
+    return dataclasses.replace(submission, sbatch_command=sbatch_command)
+
+
+def parse_test_only_start_time(output: str) -> datetime.datetime | None:
+    """Read the (UTC) start time that `sbatch --test-only` estimated, or None if there's none."""
+    if match := re.search(r"to start at (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)", output):
+        return datetime.datetime.fromisoformat(match.group(1)).replace(tzinfo=datetime.UTC)
+    return None
 
 
 async def get_submissions(
@@ -891,19 +797,9 @@ async def submit_job(submission: Submission, log_path: Path) -> Job:
 
     Raise a `JobSubmissionFailed` if the job submission fails for some reason.
     """
-    display = display_commands.get()
-    hide = not display
-    warn = not raise_on_command_error.get()
-
-    if submission.remote is not None:
-        result = await submission.remote.run(
-            submission.sbatch_command, display=display, warn=warn, hide=hide
-        )
-    else:
-        result = await run(
-            tuple(shlex.split(submission.sbatch_command)), _display=display, warn=warn, hide=hide
-        )
-
+    result = await run_sbatch_command(
+        submission, submission.sbatch_command, warn=not raise_on_command_error.get()
+    )
     job_id = int(result.stdout.strip()) if result.returncode == 0 else None
     error = None
     if result.returncode != 0:
@@ -929,6 +825,19 @@ async def submit_job(submission: Submission, log_path: Path) -> Job:
         job_id=job_id,
         submitted_at=datetime.datetime.now(),
     )
+
+
+async def run_sbatch_command(
+    submission: Submission, command: str, warn: bool, quiet: bool = False
+) -> subprocess.CompletedProcess[str]:
+    """Run an `sbatch` command for `submission`, over SSH or on this cluster.
+
+    With `quiet`, neither the command nor its output (nor a warning if it fails) is printed.
+    """
+    display = display_commands.get() and not quiet
+    if submission.remote is not None:
+        return await submission.remote.run(command, display=display, warn=warn, hide=not display)
+    return await run(tuple(shlex.split(command)), _display=display, warn=warn, hide=not display)
 
 
 @contextlib.contextmanager
@@ -1016,20 +925,40 @@ def create_submit_commit(submit_command: str) -> None:
 def ensure_clean_git_state(autocommit: bool = False, submit_command: str | None = None) -> str:
     """
     Check git is clean locally and return the current commit hash.
+
+    Untracked files (that git doesn't ignore) don't block the submission, but a warning lists
+    them, because untracked files don't reach the clusters.
     """
     git_status = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True)
-    dirty_lines = [line for line in git_status.stdout.splitlines() if not line.startswith("??")]
+    lines = git_status.stdout.splitlines()
+    untracked = [line.removeprefix("?? ") for line in lines if line.startswith("??")]
+    if untracked:
+        console.print(
+            "Warning: these untracked files are not sent to the cluster:\n"
+            + "".join(f"  {path}\n" for path in untracked)
+            + "Commit the ones that the job needs, and add the others to `.gitignore` to hide "
+            "this warning.",
+            style="yellow",
+            markup=False,  # File names can contain brackets, which rich would read as markup.
+        )
+    dirty_lines = [line for line in lines if not line.startswith("??")]
     if dirty_lines:
         if autocommit:
             if submit_command is None:
                 raise ValueError("submit_command is required when autocommit=True")
             create_submit_commit(submit_command)
         elif not (os.environ.get("SKIP_CLEAN_GIT_CHECK", "0") == "1"):
-            console.print(
-                "Working directory is dirty. Please commit your changes before submitting, "
-                "or use `--autocommit` (`hydra.launcher.autocommit=True` when using Hydra).",
-                style="red",
+            message = (
+                "Working directory is dirty. Jobs run the committed code, without these changes:\n"
+                + "".join(f"  {line}\n" for line in dirty_lines)
+                + "Please commit these changes before submitting, or use `--autocommit` "
+                "(`hydra.launcher.autocommit=True` when using Hydra)."
             )
+            if console.quiet:
+                # `--quiet` and `--parsable` silence the console, but `sys.exit` still prints
+                # this message, on stderr.
+                sys.exit(message)
+            console.print(message, style="red", markup=False)  # File names can contain brackets.
             sys.exit(1)
 
     # In GitHub Actions PR jobs we can be on a detached merge commit that doesn't exist on

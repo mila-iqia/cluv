@@ -1,7 +1,7 @@
 """Simplified 'integration' tests for the examples.
 
 For each example, runs `sbatch --test-only` against all of its supposedly supported clusters,
-with each of the supported job scripts (job.sh / safe_job.sh for example).
+with each of the supported job scripts (or the one the config sets for each cluster).
 
 This is somewhat quick to run, compared to actually running the jobs.
 """
@@ -70,7 +70,7 @@ async def skip_unless_connected(cluster: str) -> None:
             pytest.param(
                 REPO_ROOT,
                 cluster,
-                job_script,
+                None,  # The job script that `job_script_path` sets for that cluster.
                 None,
                 marks=[
                     pytest.mark.xdist_group(cluster),
@@ -79,20 +79,9 @@ async def skip_unless_connected(cluster: str) -> None:
                         reason="TODO: Multiple _cpu allocations, and account isn't specified in pyproject of cluv root.",
                         strict=True,
                     ),
-                    pytest.mark.xfail(
-                        cluster in ("trillium", "trillium-gpu"),
-                        reason="TODO: job output can't be in $HOME, and --mem is not allowed.",
-                        strict=True,
-                    ),
-                    pytest.mark.xfail(
-                        cluster in ("killarney",),
-                        reason="TODO: Submitting jobs from directories residing in /home is not permitted.",
-                        strict=True,
-                    ),
                 ],
             )
             for cluster in repo_root_clusters
-            for job_script in (REPO_ROOT / "scripts").iterdir()
         ],
         *[
             pytest.param(
@@ -128,7 +117,7 @@ async def skip_unless_connected(cluster: str) -> None:
                     ),
                     pytest.mark.xfail(
                         # Fir + --vram seems to work, specifically.
-                        (cluster in ("killarney", "fir", "nibi") and vram is None)
+                        (cluster in ("fir", "nibi") and vram is None)
                         or (cluster in ("killarney", "nibi") and vram is not None),
                         reason="TODO: Multiple (_cpu) allocations, and account isn't specified in the example's pyproject file.",
                         strict=True,
@@ -150,11 +139,6 @@ async def skip_unless_connected(cluster: str) -> None:
                     pytest.mark.xfail(
                         cluster in ("fir", "nibi"),
                         reason="TODO: multiple allocations",
-                        strict=True,
-                    ),
-                    pytest.mark.xfail(
-                        cluster in ("killarney",),
-                        reason="TODO: multiple allocations + Submitting jobs from directories residing in /home is not permitted.",
                         strict=True,
                     ),
                     pytest.mark.xfail(

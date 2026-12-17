@@ -133,8 +133,9 @@ my_project/
 ├── logs -> $SCRATCH/logs/<project_name>   # symlink to cluster logs at `results_path`
 ├── pyproject.toml        # includes [tool.cluv] config
 ├── scripts/
-│   ├── job.sh            # Slurm job script template
-│   └── safe_job.sh       # Slurm job script template (copies .venv and prior results)
+│   ├── job.sh            # default Slurm job script (resources for most clusters)
+│   ├── job_<cluster>.sh  # job scripts of the clusters that allocate whole nodes
+│   └── run.sh            # shared body: runs the submitted commit from $SLURM_TMPDIR
 └── src/
     └── my_project/
         └── __init__.py
@@ -188,7 +189,7 @@ Optionally also pushes/pulls datasets, see the ["Syncing datasets across cluster
 
 **Usage**
 ```console
-cluv sync [clusters] [--sync-datasets | --no-sync-datasets]
+cluv sync [clusters] [--sync-datasets | --no-sync-datasets] [--fetch-results | --no-fetch-results]
 ```
 
 **Arguments**
@@ -203,6 +204,10 @@ cluv sync [clusters] [--sync-datasets | --no-sync-datasets]
 :   Push/pull datasets from `data_source` to each cluster as part of the sync.
     Requires `data_source` to be set in the config. Enabled by default.
 
+`--fetch-results`, `--no-fetch-results`
+:   Fetch each cluster's results back to this machine. Enabled by default. Use
+    `--no-fetch-results` when the results are large or slow to read.
+
 ---
 
 ## [`cluv submit`](#cluv-submit)
@@ -212,6 +217,11 @@ Submit a Slurm job on a remote cluster.
 Enforces a clean git working tree, syncs the project to the target cluster (equivalent to running
 [`cluv sync`](#cluv-sync)), then runs `sbatch` on the remote, merging the global and per-cluster
 arguments from the config with the args from the command line.
+
+If tracked files have uncommitted changes, `cluv submit` lists them and exits with code 1. With
+`--quiet` or `--parsable`, the list still appears, on stderr. Untracked files (that `.gitignore`
+doesn't ignore) don't block the submission, but they don't reach the cluster: `cluv submit` lists
+them in a warning. Commit the ones that your job needs, and add the others to `.gitignore`.
 
 See the ["Configuring job submission"](guides/submit/config.md) guide for more information.
 
@@ -223,12 +233,13 @@ cluv submit <cluster> [<job.sh>] [options] [sbatch-args...] [-- program-args...]
 **Arguments**
 
 `cluster`
-:   The cluster to submit the job on. Can be set to `first` to [submit the job to every cluster
-    and wait until one of them starts](guides/submit/racing-clusters.md); once one starts, the
-    others are automatically cancelled. The same happens when the target cluster has
+:   The cluster to submit the job on. Can be set to `first` to [submit the job to the cluster
+    where it would start the earliest](guides/submit/racing-clusters.md): cluv asks every cluster
+    when the job would start with `sbatch --test-only`, and only submits it to the earliest one.
+    The same happens when the target cluster has
     [more than one job configuration](guides/submit/config.md#multiple-job-configurations-on-the-same-cluster)
-    configured: one job is submitted per configuration, and only the first one to start is kept.
-    If every submitted job fails, `cluv submit` exits with code 1.
+    configured: only the configuration that would start the earliest is submitted.
+    If every submission fails (or is rejected by `sbatch --test-only`), `cluv submit` exits with code 1.
 
 `job.sh`
 :   Path to the sbatch job script, relative to the project root. Defaults to the job script
@@ -241,6 +252,7 @@ cluv submit <cluster> [<job.sh>] [options] [sbatch-args...] [-- program-args...]
 
 `--autocommit`
 :   Automatically create a local commit with the tracked changes before submitting, instead of failing when the working tree is dirty.
+    Untracked files are not committed.
 
 `--chunking`
 :   Split the submitted job into an array of smaller consecutive jobs ("chunks"), based on the requested time.
@@ -259,8 +271,8 @@ cluv submit <cluster> [<job.sh>] [options] [sbatch-args...] [-- program-args...]
 
 `--vram=<amount>`
 :   The amount of GPU memory your job needs, for example `--vram=10GB`. One job is submitted for
-    each GPU type of the cluster that has at least that much VRAM, and only the first one to start
-    is kept, the others being cancelled.
+    each GPU type of the cluster that has at least that much VRAM, and only the one that
+    `sbatch --test-only` says would start the earliest is submitted.
 
     This makes single-GPU jobs start much sooner on the clusters that have
     [MIG](https://docs.alliancecan.ca/wiki/Multi-Instance_GPU) slices (Fir, Rorqual, Narval, ...),
@@ -270,8 +282,8 @@ cluv submit <cluster> [<job.sh>] [options] [sbatch-args...] [-- program-args...]
     cluv submit rorqual scripts/job.sh --gpus=1 --vram=10GB
     ```
 
-    On Rorqual, this races a `1g.10gb` slice, a `2g.20gb` slice, a `3g.40gb` slice and a full H100
-    against each other. When a GPU model is already requested (e.g. `--gpus=h100:1`), only that
+    On Rorqual, this compares a `1g.10gb` slice, a `2g.20gb` slice, a `3g.40gb` slice and a full
+    H100. When a GPU model is already requested (e.g. `--gpus=h100:1`), only that
     model and its MIG slices are considered.
 
     The GPU types (and how much VRAM they have) are read from `sinfo` on the cluster and cached for

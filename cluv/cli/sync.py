@@ -431,12 +431,11 @@ def _forget_uv_sync_of_clusters_sharing_a_filesystem_with(cluster: str) -> None:
     group = next((g for g in CLUSTERS_SHARING_A_FILESYSTEM if cluster in g), None)
     if group is None:
         return
-    cache = read_cache()
-    for other_cluster in group - {cluster}:
-        other_state = cache.project_states.get(other_cluster)
-        if other_state is not None:
-            other_state.last_uv_sync_git_commit = None
-    write_cache(cache)
+    with update_cache() as cache:
+        for other_cluster in group - {cluster}:
+            other_state = cache.project_states.get(other_cluster)
+            if other_state is not None:
+                other_state.last_uv_sync_git_commit = None
 
 
 def uv_sync_extras_args(

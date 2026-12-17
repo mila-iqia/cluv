@@ -329,7 +329,6 @@ def clear_cluv_cache(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(cluv.cache, read_cache.__name__, lambda: cache)
     monkeypatch.setattr(cluv.cache, write_cache.__name__, _write_cache)
     monkeypatch.setattr(sync_module, read_cache.__name__, lambda: cache)
-    monkeypatch.setattr(sync_module, write_cache.__name__, _write_cache)
     # `cluv.cli.clean` does `from cluv.cache import read_cache`, a separate name binding that
     # patching `cluv.cache.read_cache` above doesn't affect -- it must be patched directly too.
     monkeypatch.setattr(cluv.cli.clean, read_cache.__name__, lambda: cache)

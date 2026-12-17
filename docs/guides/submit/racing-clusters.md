@@ -39,9 +39,11 @@ syncs the project to all of them.
 job and estimates when it would start, without queuing it. A submission that Slurm rejects is
 dropped.
 3. cluv submits only the one that would start the earliest, with that estimate as its Slurm
-comment (unless you set a `comment` yourself).
+comment. If you set a `comment` in `sbatch_args`, the estimate is appended to it, after a `; `.
+A `#SBATCH --comment` line in the job script is replaced by the estimate.
 
-The comment has the format `cluv estimated start: <YYYY-MM-DDTHH:MM:SS>Z`. The time is always in
+The comment has the format `cluv estimated start: <YYYY-MM-DDTHH:MM:SS>Z`, with `unknown` in place of the
+time when Slurm gave no estimate. The time is always in
 UTC, as the trailing `Z` says, whatever the timezone of the cluster or of your machine (unlike the
 table below, which shows it in your local timezone). Read it back with
 `squeue --me --format="%i %k"` or `scontrol show job <job_id>`:
@@ -52,17 +54,20 @@ JOBID COMMENT
 4522 cluv estimated start: 2026-12-09T15:02:00Z
 ```
 
-A live table tracks every candidate while this happens:
+A live table tracks every candidate :
 
 ```console
 $ cluv submit first scripts/job.sh -- python main.py --lr 0.01
                                          Submitting jobs...
-┏━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃ Cluster ┃ Job ID ┃ Status    ┃ Estimated start  ┃ Command                                            ┃
-┡━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
-│ mila    │ -      │ SKIPPED   │ 2026-12-09 14:30 │ bash --login -c '(...) --gpus=1 -- python main.py' │
-│ narval  │ 4522   │ SUBMITTED │ 2026-12-09 10:02 │ bash --login -c '(...) --gpus=1 -- python main.py' │
-└─────────┴────────┴───────────┴──────────────────┴────────────────────────────────────────────────────┘
+┏━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Cluster ┃ Job ID ┃ Status    ┃ Estimated start             ┃ Command                                 ┃
+┡━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ mila    │ -      │ SKIPPED   │ 2026-12-09 14:30            │ bash --login -c '(...) --gpus=1 --      │
+│         │        │           │ (in 3h06m)                  │ python main.py'                         │
+├─────────┼────────┼───────────┼─────────────────────────────┼─────────────────────────────────────────┤
+│ narval  │ 4522   │ SUBMITTED │ 2026-12-09 10:02            │ bash --login -c '(...) --gpus=1 --      │
+│         │        │           │ (now)                       │ python main.py'                         │
+└─────────┴────────┴───────────┴─────────────────────────────┴─────────────────────────────────────────┘
 Successfully submitted job 4522 on cluster narval.
 ```
 

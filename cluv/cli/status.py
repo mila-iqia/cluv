@@ -31,7 +31,7 @@ from cluv.slurm import (
     parse_timestamp,
     run_sacct,
 )
-from cluv.utils import console, current_cluster
+from cluv.utils import console, current_cluster, format_duration
 
 logger = logging.getLogger(__name__)
 __all__ = ["status"]
@@ -312,23 +312,6 @@ async def _get_cluster_status(
 # ---------------------------------------------------------------------------
 # UI helpers
 # ---------------------------------------------------------------------------
-def _format_duration(duration: timedelta | None) -> str:
-    if duration is None:
-        return ""
-
-    d, rem = divmod(int(duration.total_seconds()), 86400)
-    h, rem = divmod(rem, 3600)
-    m, s = divmod(rem, 60)
-
-    if d:
-        return f"{d}d{h:02d}h"
-    elif h:
-        return f"{h}h{m:02d}m"
-    elif m:
-        return f"{m}m{s:02d}s"
-    return f"{s}s"
-
-
 def _state_text(state: str) -> Text:
     state = state.strip().upper()
     if state == "RUNNING":
@@ -536,11 +519,11 @@ def _build_cluv_jobs_table(
                 job_id += Text(f" [{len(info.array_tasks)}]", style="dim")
                 state = _count_states(info.array_tasks)
                 wait_time = "/"
-                elapsed_time = _format_duration(info.array_elapse_time())
+                elapsed_time = format_duration(info.array_elapse_time())
             else:
                 state = _state_text(info.state or "-")
-                wait_time = _format_duration(info.waited)
-                elapsed_time = _format_duration(info.elapsed)
+                wait_time = format_duration(info.waited)
+                elapsed_time = format_duration(info.elapsed)
 
         table.add_row(
             job.cluster,

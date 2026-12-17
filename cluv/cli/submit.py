@@ -32,7 +32,7 @@ from cluv.cli.sync import (
 from cluv.config import ClusterConfig, find_pyproject, get_cluv_config
 from cluv.remote import Remote, command_log_files, run
 from cluv.sbatch_args import SbatchArgs, sbatch_args_from_list, sbatch_args_to_list
-from cluv.utils import console, gather_dict, set_context
+from cluv.utils import console, format_duration, gather_dict, set_context
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +123,15 @@ def _command_and_log_cell(row: SubmissionProgress) -> rich.text.Text:
     return cell
 
 
+def format_start_time(start_time: datetime.datetime | None) -> str:
+    """Format an estimated start time in the local timezone, with how long until it."""
+    if start_time is None:
+        return "-"
+    until = start_time - datetime.datetime.now(datetime.UTC)
+    when = "now" if until < datetime.timedelta(minutes=1) else f"in {format_duration(until)}"
+    return f"{start_time.astimezone():%Y-%m-%d %H:%M}\n({when})"
+
+
 def render_job_table(
     cluster_to_job_submissions: dict[str, list[SubmissionProgress]],
 ) -> rich.table.Table:
@@ -151,11 +160,7 @@ def render_job_table(
                 job_row.cluster,
                 str(job_row.job_id) if job_row.job_id is not None else "-",
                 rich.text.Text(job_row.state, style=_state_style(job_row.state)),
-                (
-                    job_row.start_time.astimezone().strftime("%Y-%m-%d %H:%M")
-                    if job_row.start_time
-                    else "-"
-                ),
+                format_start_time(job_row.start_time),
                 _command_and_log_cell(job_row),
             )
     return table
@@ -462,15 +467,30 @@ def add_start_time_comment(
     UTC (the trailing ``Z``), e.g. ``cluv estimated start: 2026-09-16T12:10:41Z``: the same instant
     whichever cluster (and timezone) the job ends up on.
 
-    The submission is left as is when there is no estimate, or when the user set their own comment.
+    When the user set their own comment, the estimate is appended to it, after a ``; ``.
     """
-    if start_time is None or "comment" in submission.sbatch_args or "C" in submission.sbatch_args:
-        return submission
-
-    comment = f'"--comment=cluv estimated start: {start_time:%Y-%m-%dT%H:%M:%SZ}"'
-    sbatch_command = submission.sbatch_command.replace(
-        "sbatch --parsable ", f"sbatch --parsable {comment} ", 1
+    cluv_comment = (
+        f"cluv estimated start: {start_time:%Y-%m-%dT%H:%M:%SZ}"
+        if start_time
+        else "cluv estimated start: unknown"
     )
+
+    def in_command(flag: str) -> str:
+        # How `get_sbatch_command` writes a flag: double-quoted, inside a `shlex.quote`d command.
+        return double_quote(flag).replace("'", "'\"'\"'")
+
+    # If a comment is already set, append the cluv comment to it in the command, else add one.
+    if user_comment := submission.sbatch_args.get("comment"):
+        user_flag = in_command(f"--comment={user_comment}")
+        assert user_flag in submission.sbatch_command, (user_flag, submission.sbatch_command)
+        sbatch_command = submission.sbatch_command.replace(
+            user_flag, in_command(f"--comment={user_comment}; {cluv_comment}"), 1
+        )
+    else:
+        comment = in_command(f"--comment={cluv_comment}")
+        sbatch_command = submission.sbatch_command.replace(
+            "sbatch --parsable ", f"sbatch --parsable {comment} ", 1
+        )
     return dataclasses.replace(submission, sbatch_command=sbatch_command)
 
 

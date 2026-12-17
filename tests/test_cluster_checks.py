@@ -212,7 +212,9 @@ class TestDisplay:
         """The tip says why it's useful, and lists the clusters whose SSH entry doesn't keep the
         connection open."""
         monkeypatch.setattr(cluster_checks, "current_cluster", lambda: None)
-        fake_ssh_config(monkeypatch, ["mila", "rorqual", "narval"], keep_alive=("mila",))
+        fake_ssh_config(
+            monkeypatch, ["mila", "rorqual", "narval"], without_keep_alive=("rorqual", "narval")
+        )
 
         with console.capture() as capture:
             print_keep_alive_tip(["mila", "rorqual", "narval", "tamia"])
@@ -227,7 +229,7 @@ class TestDisplay:
 
     def test_no_keep_alive_tip(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(cluster_checks, "current_cluster", lambda: None)
-        fake_ssh_config(monkeypatch, ["mila"], keep_alive=("mila",))
+        fake_ssh_config(monkeypatch, ["mila"])
 
         with console.capture() as capture:
             print_keep_alive_tip(["mila"])
@@ -469,7 +471,7 @@ class TestCheckAccounts:
         check = await self.check("mila", {}, (0, "mila\n", ""))
 
         assert check == Check(
-            Status.OK, "no Slurm account set (usually not needed on the Mila cluster)"
+            Status.OK, "no Slurm account set (usually not needed on the Mila clusters)"
         )
 
     async def test_no_account_with_a_single_account(self) -> None:

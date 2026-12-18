@@ -349,13 +349,13 @@ def _gpu_bar(idle: int, total: int, width: int = 10) -> Text:
     ratio = idle / total if total else 0
     filled = int(ratio * width)
     bar_str = "▰" * filled + "▱" * (width - filled)
-    pct = ratio * 100
-    if pct >= 20:
-        colour = "green"
-    elif pct >= 8:
-        colour = "yellow"
-    else:
+
+    if idle == 0:
         colour = "red"
+    else:
+        pct = ratio * 100
+        colour = "green" if pct >= 20 else "yellow"
+
     return Text(f"{bar_str} {idle:>4}/{total}", style=colour)
 
 

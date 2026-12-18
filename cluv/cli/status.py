@@ -345,17 +345,21 @@ def _bar(used: float, total: float, width: int = 10) -> Text:
 
 
 def _gpu_bar(idle: int, total: int, width: int = 10) -> Text:
-    """Return a bar that represents *free* GPUs (more free = greener)."""
+    """
+    Return a bar that represents *free* GPUs.
+    Red when no GPU is free, yellow under 20% free, green otherwise
+    """
     ratio = idle / total if total else 0
     filled = int(ratio * width)
     bar_str = "▰" * filled + "▱" * (width - filled)
-    pct = ratio * 100
-    if pct >= 20:
-        colour = "green"
-    elif pct >= 8:
-        colour = "yellow"
-    else:
+
+    if idle == 0:
         colour = "red"
+    elif ratio >= 0.2:
+        colour = "green"
+    else:
+        colour = "yellow"
+
     return Text(f"{bar_str} {idle:>4}/{total}", style=colour)
 
 

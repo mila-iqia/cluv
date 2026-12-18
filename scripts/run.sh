@@ -59,7 +59,9 @@ if [ -n "${GIT_COMMIT:-}" ]; then
         fi
         cd "$PROJECT_IN_REPO"
         start=$SECONDS
-        UV_LINK_MODE=copy uv sync --locked
+        # The extras of the config and of `cluv submit` (`--extra` and the like), separated by commas.
+        IFS=, read -ra uv_sync_args <<< "${CLUV_UV_SYNC_ARGS:-}"
+        UV_LINK_MODE=copy uv sync --locked "${uv_sync_args[@]}"
         echo "$(hostname): virtual environment ready in $((SECONDS - start))s"'
     # One `uv run` per Slurm task, from the clone. The command is passed as arguments ("$@") to
     # keep its quoting.

@@ -46,6 +46,9 @@ CLUSTERS_SHARING_A_FILESYSTEM: list[frozenset[str]] = [
 async def sync(
     clusters: list[str] | None = None,
     sync_datasets: bool = True,
+    extras: list[str] | None = None,
+    all_extras: bool = False,
+    no_extras: list[str] | None = None,
     fetch_results: bool = True,
 ) -> list[Remote]:
     """Synchronizes the current project across clusters.
@@ -59,6 +62,9 @@ async def sync(
         clusters: List of SSH hostnames of the target clusters. If empty, will attempt to sync
             with all clusters in the config that we have an active SSH connection to.
         sync_datasets: Whether to pull/push datasets from/to `data_source` as part of the sync.
+        extras: Extras to install in addition to the `extras` of each cluster in the config.
+        all_extras: Install all the extras.
+        no_extras: Extras not to install, even if they are in the config or with `all_extras`.
         fetch_results: Whether to fetch results from each cluster as part of the sync.
 
     Returns:
@@ -103,7 +109,14 @@ async def sync(
     )
     await asyncio.gather(
         *(
-            sync_per_cluster_part(remote, sync_datasets=sync_datasets, sync_results=fetch_results)
+            sync_per_cluster_part(
+                remote,
+                sync_datasets=sync_datasets,
+                sync_results=fetch_results,
+                extras=extras,
+                all_extras=all_extras,
+                no_extras=no_extras,
+            )
             for remote in remotes_to_sync
         )
     )
@@ -239,11 +252,17 @@ async def sync_common_part(
 
 
 async def sync_per_cluster_part(
-    cluster_remote: Remote | None, sync_datasets: bool = True, sync_results: bool = True
+    cluster_remote: Remote | None,
+    sync_datasets: bool = True,
+    sync_results: bool = True,
+    extras: list[str] | None = None,
+    all_extras: bool = False,
+    no_extras: list[str] | None = None,
 ) -> list[Path]:
-    """Sync steps specific to one cluster: install uv, clone/update the project, `uv sync`,
-    create the results dir and its `<project>/<results_symlink>` link, fetch back new results
-    (unless `sync_results` is False), and push datasets to the cluster if needed.
+    """Sync steps specific to one cluster: install uv, clone/update the project, `uv sync`
+    (see `uv_sync_extras_args` for its extras), create the results
+    dir and its `<project>/<results_symlink>` link, fetch back new results (unless
+    `sync_results` is False), and push datasets to the cluster if needed.
 
     Does nothing (and returns an empty list) when `cluster_remote` is None (the current
     cluster), since there's nothing to sync to it.
@@ -287,7 +306,11 @@ async def sync_per_cluster_part(
     _save()
 
     await run_uv_sync(
-        remote, project_path, project_state, uv_cache_dir=cluster_config.env.get("UV_CACHE_DIR")
+        remote,
+        project_path,
+        project_state,
+        uv_cache_dir=cluster_config.env.get("UV_CACHE_DIR"),
+        uv_sync_args=uv_sync_extras_args(cluster_config.extras, extras, all_extras, no_extras),
     )
     _save()
 
@@ -350,10 +373,17 @@ async def run_uv_sync(
     project_path: PurePosixPath,
     project_state: ProjectStateOnCluster,
     uv_cache_dir: str | None = None,
+    uv_sync_args: list[str] | None = None,
 ):
     current_git_commit = subprocess.getoutput("git rev-parse HEAD").strip()
+    extras_flags = "".join(f" {arg}" for arg in uv_sync_args or [])
 
-    if project_state.last_uv_sync_git_commit == current_git_commit:
+    # `uv sync` is exact: it also *removes* extras that aren't requested. So a sync with different
+    # extras than last time must run again even if the commit didn't change.
+    if (
+        project_state.last_uv_sync_git_commit == current_git_commit
+        and (project_state.last_uv_sync_extras_flags or "") == extras_flags
+    ):
         logger.info(
             f"uv sync was already run for the current commit ({current_git_commit}) on "
             f"{remote.hostname}. Skipping uv sync."
@@ -383,9 +413,58 @@ async def run_uv_sync(
     # the job will actually read from gets populated either way.
     reinstall_flag = " --reinstall" if uv_cache_dir else ""
     await remote.run(
-        f"bash --login -c '{env_prefix}uv --directory={project_path} sync --quiet{reinstall_flag}'"
+        f"bash --login -c '{env_prefix}uv --directory={project_path} sync --quiet"
+        f"{reinstall_flag}{extras_flags}'"
     )
     project_state.last_uv_sync_git_commit = current_git_commit
+    project_state.last_uv_sync_extras_flags = extras_flags
+    _forget_uv_sync_of_clusters_sharing_a_filesystem_with(remote.hostname)
+
+
+def _forget_uv_sync_of_clusters_sharing_a_filesystem_with(cluster: str) -> None:
+    """Make the next sync of the clusters that share the filesystem of `cluster` run `uv sync`.
+
+    They share its `.venv`, which the `uv sync` just run on `cluster` changed. Without this, their
+    next sync would compare the commit and extras with their own last `uv sync`, and could skip
+    the `uv sync` that their extras need.
+    """
+    group = next((g for g in CLUSTERS_SHARING_A_FILESYSTEM if cluster in g), None)
+    if group is None:
+        return
+    with update_cache() as cache:
+        for other_cluster in group - {cluster}:
+            other_state = cache.project_states.get(other_cluster)
+            if other_state is not None:
+                other_state.last_uv_sync_git_commit = None
+
+
+def uv_sync_extras_args(
+    config_extras: list[str],
+    extras: list[str] | None = None,
+    all_extras: bool = False,
+    no_extras: list[str] | None = None,
+) -> list[str]:
+    """The `--extra`, `--all-extras` and `--no-extra` arguments of `uv sync` on a cluster.
+
+    `config_extras` are the `extras` of the cluster in the config, which the flags of the command
+    line adjust: `extras` adds to them, `no_extras` removes from them, and `all_extras` installs
+    every extra but `no_extras`. The `--no-extra` arguments are always passed: `uv sync` then
+    checks their names.
+    """
+    no_extras = no_extras or []
+    args = []
+    if all_extras:
+        args.append("--all-extras")
+    else:
+        to_install = []
+        for extra in [*config_extras, *(extras or [])]:
+            if extra not in to_install and extra not in no_extras:
+                to_install.append(extra)
+        for extra in to_install:
+            args += ["--extra", extra]
+    for extra in no_extras:
+        args += ["--no-extra", extra]
+    return args
 
 
 async def install_uv(remote: Remote, project_state: ProjectStateOnCluster):

@@ -27,6 +27,7 @@ from cluv.cli.sync import (
     get_cluster_to_remote,
     sync_common_part,
     sync_per_cluster_part,
+    uv_sync_extras_args,
 )
 from cluv.config import ClusterConfig, find_pyproject, get_cluv_config
 from cluv.remote import Remote, command_log_files, run
@@ -177,6 +178,9 @@ async def submit(
     sync_datasets: bool = True,
     fetch_results: bool = True,
     parsable: bool = False,
+    extras: list[str] | None = None,
+    all_extras: bool = False,
+    no_extras: list[str] | None = None,
 ) -> Job | None:
     """Submit a job to the given cluster (or all clusters if `cluster=="first"`),
     and return the Job object if successful.
@@ -187,6 +191,10 @@ async def submit(
     If `parsable` is True, print only the job ID (or '<cluster>:<job_id>' when `cluster`
     is 'first') to stdout, for programmatic use, instead of the usual human-readable summary.
     Everything else (logs, the live jobs table, command outputs) is silenced, as with `--quiet`.
+
+    `extras`, `all_extras` and `no_extras` adjust the `extras` of the config for this submission (see
+    `uv_sync_extras_args`): in the `uv sync` of the sync that precedes it, as in `cluv sync`, and in
+    the job's own `uv sync`, in `scripts/run.sh`.
 
     Returns None if the submission failed.
     """
@@ -217,6 +225,9 @@ async def submit(
                 chunking=chunking,
                 vram=vram,
                 git_commit=git_commit,
+                extras=extras,
+                all_extras=all_extras,
+                no_extras=no_extras,
             )
             for cluster_name, remote in cluster_to_remote.items()
         }
@@ -256,6 +267,9 @@ async def submit(
             _skip_sync=_skip_sync,
             sync_datasets=sync_datasets,
             fetch_results=fetch_results,
+            extras=extras,
+            all_extras=all_extras,
+            no_extras=no_extras,
         )
         live.refresh()
     if winning_job is None:
@@ -285,6 +299,9 @@ async def submit_earliest_starting_job(
     _skip_sync: bool,
     sync_datasets: bool,
     fetch_results: bool,
+    extras: list[str] | None = None,
+    all_extras: bool = False,
+    no_extras: list[str] | None = None,
 ) -> SubmissionProgress[Job] | None:
     """Sync every cluster, ask `sbatch --test-only` when each submission would start, and submit
     only the one that would start the earliest.
@@ -308,6 +325,9 @@ async def submit_earliest_starting_job(
                 _skip_sync=_skip_sync,
                 sync_datasets=sync_datasets,
                 fetch_results=fetch_results,
+                extras=extras,
+                all_extras=all_extras,
+                no_extras=no_extras,
             )
             for cluster_name, cluster_job_submissions in cluster_to_job_submissions.items()
         )
@@ -349,6 +369,9 @@ async def sync_and_estimate_start_times(
     _skip_sync: bool,
     sync_datasets: bool,
     fetch_results: bool,
+    extras: list[str] | None = None,
+    all_extras: bool = False,
+    no_extras: list[str] | None = None,
 ) -> None:
     """Sync one cluster, then estimate when each of its submissions would start.
 
@@ -358,7 +381,12 @@ async def sync_and_estimate_start_times(
         try:
             with logging_commands_to(tuple(row.log_path for row in job_submissions)):
                 await sync_per_cluster_part(
-                    remote, sync_datasets=sync_datasets, sync_results=fetch_results
+                    remote,
+                    sync_datasets=sync_datasets,
+                    sync_results=fetch_results,
+                    extras=extras,
+                    all_extras=all_extras,
+                    no_extras=no_extras,
                 )
         except Exception as exc:
             # Every submission's log has the traceback: point to the first one.
@@ -483,6 +511,9 @@ async def get_submissions(
     chunking: int | None,
     git_commit: str,
     vram: str | None = None,
+    extras: list[str] | None = None,
+    all_extras: bool = False,
+    no_extras: list[str] | None = None,
 ) -> list[Submission]:
     """Expand the possible job configurations for a cluster. Returns a list of `Submission` objects.
 
@@ -499,7 +530,10 @@ async def get_submissions(
 
     # Get job vars
     job_env_vars = get_job_env_vars(
-        cluster=cluster, git_commit=git_commit, cluster_config=cluster_config
+        cluster=cluster,
+        git_commit=git_commit,
+        cluster_config=cluster_config,
+        uv_sync_args=uv_sync_extras_args(cluster_config.extras, extras, all_extras, no_extras),
     )
 
     # Get local job script
@@ -669,10 +703,17 @@ def double_quote(value: str) -> str:
 
 
 def get_job_env_vars(
-    cluster: str, git_commit: str, cluster_config: ClusterConfig
+    cluster: str,
+    git_commit: str,
+    cluster_config: ClusterConfig,
+    uv_sync_args: list[str] | None = None,
 ) -> dict[str, str]:
     env_vars = cluster_config.env.copy()
     env_vars["GIT_COMMIT"] = git_commit
+    if uv_sync_args:
+        # For the `uv sync` of `scripts/run.sh`. Commas, since these values can't hold spaces (see
+        # `get_sbatch_command`).
+        env_vars["CLUV_UV_SYNC_ARGS"] = ",".join(uv_sync_args)
     # Tell the job which cluster config it is running under, so that `cluv.job` / `cluv.config`
     # resolve the same `[tool.cluv.clusters.<name>]` section that we used to submit it. The cluster
     # can't always be identified from inside the job: a job submitted to `trillium-gpu` reports

@@ -137,8 +137,26 @@ def main(argv: list[str] | None = None) -> None:
                         ]
                         args_dict[flag] = value
                 continue
-            action = submit_parser._option_string_actions.get(f"--{dashed}")
-            if action is None:
+            action = next((a for a in submit_parser._actions if a.dest == flag), None)
+            if action is None or not action.option_strings:
+                continue
+            dashed = action.option_strings[0].removeprefix("--")
+            if isinstance(action, argparse._AppendAction):
+                # Repeatable flags (`--extra`): both `--extra=foo` and `--extra foo` are rescued.
+                remaining_sbatch_args = []
+                sbatch_args = iter(args_dict["sbatch_args"])
+                for arg in sbatch_args:
+                    name, eq, value = arg.partition("=")
+                    if name != f"--{dashed}":
+                        remaining_sbatch_args.append(arg)
+                        continue
+                    if not eq:
+                        # Same error as argparse when the next token is missing or is an option.
+                        value = next(sbatch_args, None)
+                        if value is None or value.startswith("-"):
+                            submit_parser.error(f"argument --{dashed}: expected one argument")
+                    args_dict[flag] = [*(args_dict[flag] or []), value]
+                args_dict["sbatch_args"] = remaining_sbatch_args
                 continue
             remaining_sbatch_args = []
             for arg in args_dict["sbatch_args"]:
@@ -152,6 +170,10 @@ def main(argv: list[str] | None = None) -> None:
                 else:
                     remaining_sbatch_args.append(arg)
             args_dict["sbatch_args"] = remaining_sbatch_args
+        # argparse didn't check the flags rescued above, so it couldn't apply the mutually
+        # exclusive group of `--extra` and `--all-extras` (see `_add_extras_args`).
+        if args_dict["extras"] and args_dict["all_extras"]:
+            submit_parser.error("argument --all-extras: not allowed with argument --extra")
         args_dict["program_args"] = submit_program_args
 
     if subcommand == "status" and quiet:
@@ -247,6 +269,7 @@ def add_submit_args(subparsers: Subparsers):
             "slow to read."
         ),
     )
+    _add_extras_args(submit_parser)
     submit_parser.add_argument(
         "--vram",
         metavar="<amount>",
@@ -298,6 +321,34 @@ def add_status_args(subparsers: Subparsers):
     return status_parser
 
 
+def _add_extras_args(parser: argparse.ArgumentParser):
+    """The `--extra`, `--all-extras` and `--no-extra` flags, which adjust the `extras` of the config
+    for one command (see `uv_sync_extras_args`)."""
+    extras_group = parser.add_mutually_exclusive_group()
+    extras_group.add_argument(
+        "--extra",
+        dest="extras",
+        action="append",
+        default=None,
+        metavar="<extra>",
+        help="Also install this extra, in addition to the `extras` of the config.",
+    )
+    extras_group.add_argument(
+        "--all-extras",
+        dest="all_extras",
+        action="store_true",
+        help="Install all the extras.",
+    )
+    parser.add_argument(
+        "--no-extra",
+        dest="no_extras",
+        action="append",
+        default=None,
+        metavar="<extra>",
+        help="Don't install this extra, even if it is in the `extras` of the config or with --all-extras.",
+    )
+
+
 def add_sync_args(subparsers: Subparsers):
     sync_parser = subparsers.add_parser(
         "sync",
@@ -332,6 +383,7 @@ def add_sync_args(subparsers: Subparsers):
             "when the results are large or slow to read."
         ),
     )
+    _add_extras_args(sync_parser)
     # TODO: Try to add a 'remainder' arg to pass extra args to `uv sync` on the remote cluster, but it seems to be a bit tricky.
     # sync_parser.add_argument(
     #     "--",
@@ -439,6 +491,29 @@ def add_run_args(subparsers: Subparsers):
         help="The command to run",
         nargs=argparse.REMAINDER,
     )
+    # Before `<cluster>` on the command line: everything after it is the command.
+    run_parser.add_argument(
+        "--sync-datasets",
+        dest="sync_datasets",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Push datasets from data_source to the cluster during the sync that precedes the "
+            "command. Use --no-sync-datasets when the data is already there."
+        ),
+    )
+    run_parser.add_argument(
+        "--fetch-results",
+        dest="fetch_results",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Fetch the cluster's results back to this machine during the sync that precedes the "
+            "command. Use --no-fetch-results to run the command sooner when the results are "
+            "large or slow to read."
+        ),
+    )
+    _add_extras_args(run_parser)
     run_parser.set_defaults(func=run)
     return run_parser
 

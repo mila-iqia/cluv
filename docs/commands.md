@@ -189,7 +189,7 @@ Optionally also pushes/pulls datasets, see the ["Syncing datasets across cluster
 
 **Usage**
 ```console
-cluv sync [clusters] [--sync-datasets | --no-sync-datasets] [--fetch-results | --no-fetch-results]
+cluv sync [clusters] [--sync-datasets | --no-sync-datasets] [--fetch-results | --no-fetch-results] [--extra <extra>... | --all-extras] [--no-extra <extra>...]
 ```
 
 **Arguments**
@@ -203,6 +203,15 @@ cluv sync [clusters] [--sync-datasets | --no-sync-datasets] [--fetch-results | -
 `--sync-datasets`, `--no-sync-datasets`
 :   Push/pull datasets from `data_source` to each cluster as part of the sync.
     Requires `data_source` to be set in the config. Enabled by default.
+
+`--extra <extra>`, `--all-extras`, `--no-extra <extra>`
+:   Adjust the [`extras`](guides/submit/config.md#config-fields-used-by-cluv-submit) of the config
+    for this sync only: `--extra` adds an extra and can be repeated, `--all-extras` installs them
+    all, and `--no-extra` removes one, e.g. `--all-extras --no-extra sim`. `--extra` and
+    `--all-extras` cannot be combined. `uv sync` removes the extras that aren't requested, so the
+    next sync without these flags runs `uv sync` again, even on an unchanged commit. Dependency
+    groups need no flag: list them in `default-groups` under `[tool.uv]`
+    (e.g. `default-groups = ["embed"]`), and every `uv sync` installs them, in the jobs too.
 
 `--fetch-results`, `--no-fetch-results`
 :   Fetch each cluster's results back to this machine. Enabled by default. Use
@@ -268,6 +277,15 @@ cluv submit <cluster> [<job.sh>] [options] [sbatch-args...] [-- program-args...]
 :   Whether the sync that precedes the submission should also fetch the cluster's results back to
     this machine, as `cluv sync` does. Enabled by default. Use `--no-fetch-results` to submit
     sooner when the results are large or slow to read, and fetch them later with `cluv sync`.
+
+`--extra <extra>`, `--all-extras`, `--no-extra <extra>`
+:   Adjust the `extras` of the config for this submission, as in [`cluv sync`](#cluv-sync): in the
+    `uv sync` of the sync that precedes the submission, and in the `uv sync` that `scripts/run.sh`
+    runs in the job. The job gets the resulting extras, those of the config included, in the
+    `CLUV_UV_SYNC_ARGS` environment variable, separated by commas (e.g. `--extra,embed`).
+    `cluv submit` keeps `--extra` for itself: to use the `--extra` option of `sbatch`, write
+    `#SBATCH --extra=...` in the job script, or `extra = "..."` in the
+    [`sbatch_args`](guides/submit/config.md#config-fields-used-by-cluv-submit) of the config.
 
 `--vram=<amount>`
 :   The amount of GPU memory your job needs, for example `--vram=10GB`. One job is submitted for
@@ -420,7 +438,7 @@ Similar in spirit to `uv run`, but syncs the project to the target cluster first
 
 **Usage**
 ```console
-cluv run <cluster> <command>
+cluv run [--sync-datasets | --no-sync-datasets] [--fetch-results | --no-fetch-results] [--extra <extra>... | --all-extras] [--no-extra <extra>...] <cluster> <command>
 ```
 
 **Arguments**
@@ -430,6 +448,12 @@ cluv run <cluster> <command>
 
 `command`
 :   The command to run, along with any of its arguments.
+
+**Options**
+
+`--sync-datasets`, `--no-sync-datasets`, `--fetch-results`, `--no-fetch-results`, `--extra <extra>`, `--all-extras`, `--no-extra <extra>`
+:   Same as in [`cluv sync`](#cluv-sync), for the sync that precedes the command. They go before
+    `<cluster>`: everything after it is the command.
 
 ---
 

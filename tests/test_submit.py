@@ -832,6 +832,9 @@ class TestSubmitCliParsing:
                 "sync_datasets": True,
                 "fetch_results": True,
                 "parsable": False,
+                "extras": None,
+                "all_extras": False,
+                "no_extras": None,
             }
         )
 
@@ -867,6 +870,9 @@ class TestSubmitCliParsing:
                 "sync_datasets": True,
                 "fetch_results": True,
                 "parsable": False,
+                "extras": None,
+                "all_extras": False,
+                "no_extras": None,
             }
         )
 
@@ -889,6 +895,9 @@ class TestSubmitCliParsing:
                 "sync_datasets": True,
                 "fetch_results": True,
                 "parsable": False,
+                "extras": None,
+                "all_extras": False,
+                "no_extras": None,
             }
         )
 
@@ -916,6 +925,9 @@ class TestSubmitCliParsing:
                 "sync_datasets": True,
                 "fetch_results": True,
                 "parsable": False,
+                "extras": None,
+                "all_extras": False,
+                "no_extras": None,
             }
         )
 
@@ -938,6 +950,9 @@ class TestSubmitCliParsing:
                 "sync_datasets": True,
                 "fetch_results": True,
                 "parsable": True,
+                "extras": None,
+                "all_extras": False,
+                "no_extras": None,
             }
         )
 
@@ -965,6 +980,9 @@ class TestSubmitCliParsing:
                 "sync_datasets": True,
                 "fetch_results": True,
                 "parsable": False,
+                "extras": None,
+                "all_extras": False,
+                "no_extras": None,
             }
         )
 
@@ -991,6 +1009,9 @@ class TestSubmitCliParsing:
                 "sync_datasets": True,
                 "fetch_results": True,
                 "parsable": False,
+                "extras": None,
+                "all_extras": False,
+                "no_extras": None,
             }
         )
 
@@ -1012,6 +1033,71 @@ class TestSubmitCliParsing:
 
         assert mock_submit.call_args.kwargs["fetch_results"] is False
         assert mock_submit.call_args.kwargs["sbatch_args"] == ["--time=1:00:00"]
+
+    @pytest.mark.parametrize(
+        ("extras_args", "expected"),
+        [
+            (["--extra", "a", "--time=1:00:00", "--extra=b"], (["a", "b"], False, None)),
+            (["--all-extras", "--time=1:00:00", "--no-extra", "sim"], (None, True, ["sim"])),
+        ],
+    )
+    def test_extras_flags_are_passed_to_submit(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        extras_args: list[str],
+        expected: tuple[list[str] | None, bool, list[str] | None],
+    ) -> None:
+        """`--extra` (repeatable), `--all-extras` and `--no-extra` reach `submit`, also after the
+        job script (where they end up in `sbatch_args` first)."""
+        monkeypatch.setattr(
+            cluv_main, "submit", mock_submit := mock.AsyncMock(spec=cluv_main.submit)
+        )
+
+        cluv_main.main(["submit", "tamia", "job.sh", *extras_args])
+
+        kwargs = mock_submit.call_args.kwargs
+        assert (kwargs["extras"], kwargs["all_extras"], kwargs["no_extras"]) == expected
+        assert kwargs["sbatch_args"] == ["--time=1:00:00"]
+
+    def test_extra_with_all_extras_is_rejected(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Written after the job script, `--extra` and `--all-extras` escape argparse's check of
+        their mutually exclusive group, so `main` checks them itself, as `cluv sync` does."""
+        monkeypatch.setattr(
+            cluv_main, "submit", mock_submit := mock.AsyncMock(spec=cluv_main.submit)
+        )
+
+        with pytest.raises(SystemExit) as exc_info:
+            cluv_main.main(["submit", "tamia", "job.sh", "--extra", "a", "--all-extras"])
+
+        assert exc_info.value.code == 2
+        assert "not allowed with argument --extra" in capsys.readouterr().err
+        mock_submit.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "args",
+        [["--extra"], ["--extra", "--time=1:00:00"], ["--no-extra"]],
+        ids=["last", "before-an-option", "no-extra"],
+    )
+    def test_extra_without_a_name_is_rejected(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        args: list[str],
+    ) -> None:
+        """Written after the job script, `--extra` takes the next token as its name. Without one,
+        or with an option there, `main` stops with the error of argparse, as `cluv sync` does."""
+        monkeypatch.setattr(
+            cluv_main, "submit", mock_submit := mock.AsyncMock(spec=cluv_main.submit)
+        )
+
+        with pytest.raises(SystemExit) as exc_info:
+            cluv_main.main(["submit", "tamia", "job.sh", *args])
+
+        assert exc_info.value.code == 2
+        assert "expected one argument" in capsys.readouterr().err
+        mock_submit.assert_not_called()
 
 
 async def test_failed_sync_commands_are_logged(tmp_path: Path) -> None:
@@ -1816,6 +1902,105 @@ async def test_submit_first_skips_a_cluster_that_fails_to_sync(
     log = row.log_path.read_text()
     assert "Traceback" in log
     assert "Connection refused" in log
+
+
+async def test_extras_are_passed_down_to_uv_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The extras of the config, adjusted by those given to `cluv submit`, must reach the
+    `uv sync` that its sync step runs on the cluster, through the same functions as in a real
+    `cluv submit`, like `test_no_fetch_results_still_creates_the_results_dir`."""
+    config = CluvConfig(
+        results_path="/scratch/me/results",
+        extras=["hydra"],
+        clusters={"foo": PartialClusterConfig(project_dir="/home/me/proj")},
+    )
+    monkeypatch.setattr(sync_module, get_cluv_config.__name__, lambda: config)
+    monkeypatch.setattr(cluv.cache, cluv.cache._get_cache_dir.__name__, lambda: tmp_path)
+    for step in (
+        sync_module.install_uv,
+        sync_module.clone_project,
+        sync_module.fetch_results,
+        sync_module.create_results_dir_with_symlink_to_scratch,
+    ):
+        monkeypatch.setattr(sync_module, step.__name__, mock.AsyncMock())
+    monkeypatch.setattr(
+        sync_module, sync_module.run_uv_sync.__name__, mock_run_uv_sync := mock.AsyncMock()
+    )
+
+    await submit_earliest_starting_job(
+        {"foo": []},
+        cluster_to_remote={"foo": Remote(hostname="foo")},
+        _skip_sync=False,
+        sync_datasets=True,
+        fetch_results=True,
+        extras=["a"],
+        no_extras=["sim"],
+    )
+
+    assert mock_run_uv_sync.await_args.kwargs["uv_sync_args"] == [
+        "--extra",
+        "hydra",
+        "--extra",
+        "a",
+        "--no-extra",
+        "sim",
+    ]
+
+
+async def test_extras_reach_the_job_through_an_env_var(
+    monkeypatch: pytest.MonkeyPatch,
+    mock_current_cluster: str,
+    cluv_project_dir: Path,
+    no_active_remotes,
+) -> None:
+    """The job runs its own `uv sync`, in `scripts/run.sh`, which needs the extras too: those of
+    the config, adjusted by the flags. `submit` exports them in `CLUV_UV_SYNC_ARGS`, separated by
+    commas."""
+    config = cluv.cli.submit.get_cluv_config().model_copy(update={"extras": ["hydra"]})
+    monkeypatch.setattr(cluv.cli.submit, get_cluv_config.__name__, lambda: config)
+    monkeypatch.setattr(
+        cluv.cli.submit,
+        ensure_clean_git_state.__name__,
+        lambda *args, **kwargs: "dummy_git_commit",
+    )
+    here = mock_current_cluster
+    monkeypatch.setenv("CC_CLUSTER", here)
+    sbatch_commands = []
+
+    async def fake_run(
+        program_and_args: tuple[str, ...], **kwargs
+    ) -> subprocess.CompletedProcess[str]:
+        full_command = shlex.join(program_and_args)
+        if "sbatch --test-only" in full_command:
+            return would_start_at("2026-01-01T10:00:00")
+        if "sbatch --parsable" in full_command:
+            sbatch_commands.append(full_command)
+            return subprocess.CompletedProcess(
+                program_and_args, returncode=0, stdout="123", stderr=""
+            )
+        raise AssertionError(f"Unexpected command: {full_command}")
+
+    run_name = cluv.remote.run.__name__
+    for module in (cluv.remote, cluv.slurm, cluv.cli.submit):
+        monkeypatch.setattr(module, run_name, unittest.mock.AsyncMock(wraps=fake_run))
+
+    job_script = cluv_project_dir / "my_script.sh"
+    job_script.write_text("#!/bin/bash\necho Hello World\n")
+
+    job = await submit(
+        cluster=here,
+        job_script=job_script,
+        sbatch_args=[],
+        program_args=[],
+        _skip_sync=True,
+        extras=["embed"],
+        no_extras=["sim"],
+    )
+
+    assert job
+    (sbatch_command,) = sbatch_commands
+    assert "CLUV_UV_SYNC_ARGS=--extra,hydra,--extra,embed,--no-extra,sim" in sbatch_command
 
 
 def test_submit_exits_nonzero_when_every_submission_fails(
